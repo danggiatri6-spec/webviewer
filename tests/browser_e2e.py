@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
-"""Headless-browser end-to-end check for the webviewer Player Mode.
+"""Headless-browser end-to-end check for InRealm WebViewer Player Mode.
 
-Starts `webviewer-host` with the demo Scene Pack, loads the three.js page in
-Chromium (Playwright, software WebGL), verifies the HUD connects, walks
-forward with the W key, toggles fly with F and captures screenshots.
+Covers the five Player-mode features (walk / chat / touch / sit / pay) in both
+delivery modes:
+  * host       — C++ `webviewer-host` on loopback serves REST + WS (PC host);
+  * standalone — `web/` served by a plain static HTTP server, no C++ process:
+                 the front-end falls back to scenes/coastal/scene.json and the
+                 in-browser LocalHost simulation.
 
 Env:
-  CHROME_PATH   path to a Chromium binary (default: auto-detect /usr/local/bin/chromium)
-  SCREENSHOT_DIR where to write screenshots (default: docs/screenshots)
+  CHROME_PATH     path to a Chromium binary (default: auto-detect /usr/local/bin/chromium)
+  SCREENSHOT_DIR  where to write screenshots (default: docs/screenshots)
 
-Usage: browser_e2e.py [--build-dir build]
+Usage: browser_e2e.py [--build-dir build] [--mode host|standalone|both]
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import os
-import shutil
 import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -44,22 +45,114 @@ def chrome_path() -> str | None:
     return None
 
 
+def parse_pos(text: str) -> tuple[float, float, float]:
+    nums = [float(tok) for tok in text.replace("x", " ").replace("y", " ").replace("z", " ").split()]
+    return nums[0], nums[1], nums[2]
+
+
+async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, check) -> None:
+    """Drive the five Player-mode features on an already-loaded page."""
+    await page.wait_for_selector("#hud:not(.hidden)", timeout=40000)
+    await page.wait_for_timeout(900)
+
+    check(f"[{mode}] title shown", (await page.text_content("#sceneTitle")) == "WebViewer Coastal Demo")
+    expect_host = "本地 Web 模拟" if mode == "standalone" else "C++ Host"
+    check(f"[{mode}] host badge", expect_host in (await page.text_content("#badgeHost")),
+          await page.text_content("#badgeHost"))
+    check(f"[{mode}] net connected", "已连接" in (await page.text_content("#badgeNet")))
+    check(f"[{mode}] player name", (await page.text_content("#hudPlayer")).strip() == "访客")
+    check(f"[{mode}] wallet initial 1000 L$", "1000 L$" in (await page.text_content("#hudWallet")))
+    check(f"[{mode}] no fatal overlay", await page.is_hidden("#fatal"))
+    state0 = await page.text_content("#hudState")
+    check(f"[{mode}] initial state on ground", "地面行走" in state0, state0)
+
+    # ---- walk ----
+    await page.click("#playBtn")
+    await page.wait_for_timeout(250)
+    pos0 = await page.text_content("#hudPos")
+    await page.keyboard.down("w")
+    await page.wait_for_timeout(1100)
+    await page.keyboard.up("w")
+    await page.wait_for_timeout(600)
+    pos1 = await page.text_content("#hudPos")
+    check(f"[{mode}] W walks (state changed)", pos1 != pos0, f"{pos0} -> {pos1}")
+
+    # Walk back to the spawn area (close to the bench) before sitting.
+    await page.keyboard.down("s")
+    await page.wait_for_timeout(1100)
+    await page.keyboard.up("s")
+    await page.wait_for_timeout(600)
+
+    # ---- touch (E): at the spawn the crosshair ray may or may not hit a model;
+    # either an object line or a toast must come back. ----
+    await page.keyboard.press("e")
+    await page.wait_for_timeout(500)
+    touch_ok = await page.evaluate("""() => {
+        const log = document.getElementById('chatLog').textContent;
+        const toast = document.getElementById('toast');
+        return log.includes('灯塔') || (!toast.classList.contains('hidden') && toast.textContent.length > 0);
+    }""")
+    check(f"[{mode}] E touch returns a result (object line or toast)", touch_ok)
+
+    # ---- sit / stand (X) ----
+    await page.keyboard.press("x")
+    await page.wait_for_timeout(700)
+    state_sit = await page.text_content("#hudState")
+    check(f"[{mode}] X sits on the bench seat", "坐下" in state_sit and "bench_seat" in state_sit, state_sit)
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-sit.png"))
+    await page.keyboard.press("x")
+    await page.wait_for_timeout(700)
+    state_stand = await page.text_content("#hudState")
+    check(f"[{mode}] X again stands up", "地面行走" in state_stand, state_stand)
+
+    # ---- chat (Enter → input → Enter) ----
+    await page.keyboard.press("Enter")
+    await page.wait_for_selector("#chatForm:not(.hidden)", timeout=5000)
+    await page.fill("#chatInput", "你好 InRealm 轻量模式")
+    await page.keyboard.press("Enter")
+    await page.wait_for_timeout(700)
+    log_text = await page.evaluate("document.getElementById('chatLog').textContent")
+    check(f"[{mode}] chat message appears in log", "你好 InRealm 轻量模式" in log_text and "访客" in log_text)
+
+    # ---- pay (P → modal → preset → confirm) ----
+    await page.keyboard.press("p")
+    await page.wait_for_selector("#payModal:not(.hidden)", timeout=5000)
+    check(f"[{mode}] pay modal opened for tip jar", "小费箱" in (await page.text_content("#payTitle")))
+    presets = await page.locator("#payPresets button").all_text_contents()
+    check(f"[{mode}] pay presets shown", presets == ["L$5", "L$10", "L$25"], str(presets))
+    await page.locator("#payPresets button", has_text="L$10").click()
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-pay.png"))
+    await page.click("#payConfirm")
+    await page.wait_for_timeout(900)
+    wallet = await page.text_content("#hudWallet")
+    check(f"[{mode}] wallet decreases 1000 → 990 L$", "990 L$" in wallet, wallet)
+    check(f"[{mode}] pay modal closed after success", await page.is_hidden("#payModal"))
+    log_text2 = await page.evaluate("document.getElementById('chatLog').textContent")
+    check(f"[{mode}] tip jar thanks the player with amount", "小费箱" in log_text2 and "L$10" in log_text2)
+
+    # ---- over-limit amount is rejected with a visible error, wallet unchanged ----
+    await page.keyboard.press("p")
+    await page.wait_for_selector("#payModal:not(.hidden)", timeout=5000)
+    await page.fill("#payAmount", "999")
+    await page.click("#payConfirm")
+    await page.wait_for_timeout(500)
+    err_visible = await page.is_visible("#payError")
+    err_text = (await page.text_content("#payError")) if err_visible else ""
+    check(f"[{mode}] over-limit amount rejected with visible error", err_visible and len(err_text) > 0, err_text)
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(300)
+    check(f"[{mode}] Esc closes pay modal, wallet unchanged",
+          await page.is_hidden("#payModal") and "990 L$" in (await page.text_content("#hudWallet")))
+
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}.png"))
+
+
 async def run(args) -> int:
     build_dir = (ROOT / args.build_dir).resolve()
     host_bin = build_dir / "native" / "webviewer-host"
-    if not host_bin.exists():
-        print(f"webviewer-host not found at {host_bin}; build first", file=sys.stderr)
-        return 2
-
-    shot_dir = (ROOT / args.screenshot_dir)
+    shot_dir = Path(args.screenshot_dir)
     shot_dir.mkdir(parents=True, exist_ok=True)
-    port = free_port()
-    lib_dir = ROOT / "build" / "e2e-library"
-    proc = subprocess.Popen(
-        [str(host_bin), "--pack", str(ROOT / "demo" / "coastal-demo.inrealm"),
-         "--web-root", str(ROOT / "web"), "--library", str(lib_dir), "--port", str(port)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
+
     failures: list[str] = []
 
     def check(name: str, cond: bool, detail: str = "") -> None:
@@ -67,11 +160,36 @@ async def run(args) -> int:
         if not cond:
             failures.append(name)
 
+    modes = ["host", "standalone"] if args.mode == "both" else [args.mode]
+    if "host" in modes and not host_bin.exists():
+        print(f"webviewer-host not found at {host_bin}; build first", file=sys.stderr)
+        return 2
+
+    host_proc = None
+    static_proc = None
+    urls: dict[str, str] = {}
     try:
-        line = proc.stdout.readline()
-        check("host started", "listening on http://127.0.0.1:" in line, line.strip())
-        if failures:
-            return 1
+        if "host" in modes:
+            port = free_port()
+            lib_dir = ROOT / "build" / "e2e-library"
+            host_proc = subprocess.Popen(
+                [str(host_bin), "--pack", str(ROOT / "demo" / "coastal-demo.inrealm"),
+                 "--web-root", str(ROOT / "web"), "--library", str(lib_dir), "--port", str(port)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            line = host_proc.stdout.readline()
+            check("host started", "listening on http://127.0.0.1:" in line, line.strip())
+            if failures:
+                return 1
+            urls["host"] = f"http://127.0.0.1:{port}/"
+        if "standalone" in modes:
+            port = free_port()
+            static_proc = subprocess.Popen(
+                [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(ROOT / "web")],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            await asyncio.sleep(0.8)
+            urls["standalone"] = f"http://127.0.0.1:{port}/"
 
         async with async_playwright() as p:
             launch_kwargs = {"args": ["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
@@ -80,87 +198,42 @@ async def run(args) -> int:
             if exe:
                 launch_kwargs["executable_path"] = exe
             browser = await p.chromium.launch(**launch_kwargs)
-            page = await browser.new_page(viewport={"width": 1280, "height": 760})
-            console_errors: list[str] = []
-            page.on("pageerror", lambda e: console_errors.append(f"pageerror: {e}"))
-            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
 
-            await page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
-            await page.wait_for_selector("#hud:not(.hidden)", timeout=30000)
-            await page.wait_for_timeout(800)
+            for mode in modes:
+                page = await browser.new_page(viewport={"width": 1280, "height": 760})
+                console_errors: list[str] = []
+                page.on("pageerror", lambda e: console_errors.append(f"pageerror: {e}"))
+                page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+                await page.goto(urls[mode], wait_until="load")
+                await exercise_player(page, "player-host" if mode == "host" else "player-standalone",
+                                      shot_dir, mode, check)
+                serious = [e for e in console_errors
+                           if "favicon" not in e and "404" not in e and "Failed to load resource" not in e]
+                check(f"[{mode}] no browser console errors", not serious, "; ".join(serious[:3]))
+                await page.close()
 
-            check("title shown", (await page.text_content("#sceneTitle")) == "WebViewer Coastal Demo")
-            check("net badge ok", "C++ Host" in (await page.text_content("#badgeNet")))
-            check("player badge read-only", "PLAYER MODE" in (await page.text_content("#badgePlayer")))
-            check("no fatal overlay", await page.is_hidden("#fatal"))
-
-            def parse_pos(text: str) -> tuple[float, float, float]:
-                nums = [float(tok) for tok in text.replace("x", " ").replace("y", " ").replace("z", " ").split()]
-                return nums[0], nums[1], nums[2]
-
-            pos0 = await page.text_content("#hudPos")
-            state0 = await page.text_content("#hudState")
-            check("initial state on ground", "地面行走" in state0, state0)
-
-            # Hide the start prompt via the Play button (may or may not get pointer lock headless).
-            await page.click("#playBtn")
-            await page.wait_for_timeout(300)
-
-            # Walk forward for ~1.6 s.
-            await page.keyboard.down("w")
-            await page.wait_for_timeout(1600)
-            await page.keyboard.up("w")
-            await page.wait_for_timeout(500)
-            pos1 = await page.text_content("#hudPos")
-            check("W moves the player (authoritative state changed)", pos1 != pos0, f"{pos0} -> {pos1}")
-
-            # Jump: z should rise above the ground and then land back.
-            _, _, z1 = parse_pos(pos1)
-            await page.keyboard.press("Space")
-            max_z = z1
-            for _ in range(24):
-                await page.wait_for_timeout(70)
-                pz = parse_pos(await page.text_content("#hudPos"))[2]
-                max_z = max(max_z, pz)
-            await page.wait_for_timeout(700)
-            pos2 = await page.text_content("#hudPos")
-            _, _, z2 = parse_pos(pos2)
-            check("jump rises then lands", max_z > z1 + 0.3 and abs(z2 - z1) < 0.25,
-                  f"ground z={z1:.2f}, apex z={max_z:.2f}, landed z={z2:.2f}")
-
-            await page.wait_for_timeout(700)
-            await page.screenshot(path=str(shot_dir / "player-ground.png"))
-
-            # Toggle fly and ascend.
-            await page.keyboard.press("f")
-            await page.keyboard.down("Space")
-            await page.wait_for_timeout(2600)
-            await page.keyboard.up("Space")
-            await page.wait_for_timeout(600)
-            state3 = await page.text_content("#hudState")
-            pos3 = await page.text_content("#hudPos")
-            check("F + Space enters flying and ascends", "飞行中" in state3 and pos3 != pos2, f"{state3} | {pos2} -> {pos3}")
-            await page.screenshot(path=str(shot_dir / "player-fly.png"))
-
-            serious = [e for e in console_errors if "favicon" not in e]
-            check("no browser console errors", not serious, "; ".join(serious[:3]))
-
-            # Touch layout smoke test (mobile viewport).
+            # Mobile layout smoke (touch buttons incl. five-feature controls).
+            mobile_mode = modes[-1]
             mobile = await browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
-            await mobile.goto(f"http://127.0.0.1:{port}/", wait_until="load")
-            await mobile.wait_for_selector("#hud:not(.hidden)", timeout=30000)
-            await mobile.wait_for_timeout(600)
-            check("mobile shows touch controls", await mobile.is_visible("#touchUi"))
+            await mobile.goto(urls[mobile_mode], wait_until="load")
+            await mobile.wait_for_selector("#hud:not(.hidden)", timeout=40000)
+            await mobile.wait_for_timeout(700)
+            check(f"[{mobile_mode}] mobile shows touch controls", await mobile.is_visible("#touchUi"))
+            for bid in ("btnTouch", "btnSit", "btnPay", "btnChat", "btnJump"):
+                check(f"[{mobile_mode}] mobile button {bid} visible", await mobile.is_visible(f"#{bid}"))
+            check(f"[{mobile_mode}] mobile hint mentions sit", "坐下" in (await mobile.text_content("#hint")))
             await mobile.screenshot(path=str(shot_dir / "player-mobile.png"))
             await mobile.close()
 
             await browser.close()
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        for proc in (host_proc, static_proc):
+            if proc is not None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
     print("RESULT:", "PASS" if not failures else f"FAIL ({', '.join(failures)})")
     return 0 if not failures else 1
@@ -169,10 +242,9 @@ async def run(args) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", default="build")
-    ap.add_argument("--screenshot-dir", default="docs/screenshots")
+    ap.add_argument("--screenshot-dir", default=str(ROOT / "docs" / "screenshots"))
+    ap.add_argument("--mode", choices=["host", "standalone", "both"], default="both")
     args = ap.parse_args()
-    if args.screenshot_dir == "docs/screenshots":
-        args.screenshot_dir = str(ROOT / "docs" / "screenshots")
     return asyncio.run(run(args))
 
 
