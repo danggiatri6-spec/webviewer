@@ -4,6 +4,7 @@ add_library(webviewer_core STATIC
   src/ws.cpp
   src/scene.cpp
   src/player_world.cpp
+  src/interactions.cpp
   src/host.cpp
   third_party/inrealm/local_scene_pack.cpp
   third_party/inrealm/visibility_policy.cpp

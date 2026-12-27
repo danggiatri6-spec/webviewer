@@ -6,6 +6,7 @@
 // client is unprivileged and can only read the scene and send movement
 // intents; mutating / Creator-mode messages are rejected as read-only.
 
+#include "interactions.h"
 #include "player_world.h"
 #include "scene.h"
 
@@ -28,6 +29,14 @@ struct HostOptions {
     float spawn_y{0.0f};
     float spawn_yaw{0.0f};
     bool verbose{false};
+    // Optional interaction sidecar (touch / seat / pay definitions). Empty =
+    // auto-discover "<pack without extension>.interactions.json" next to the pack.
+    std::string interactions_path;
+    // Optional shared token. When non-empty, /api/*, /assets/* and /ws/player
+    // require it (X-WebViewer-Token header or ?token= query). The host generates
+    // one automatically when binding a non-loopback address without --token.
+    std::string auth_token;
+    bool generated_token{false};
 };
 
 class Host {
@@ -45,6 +54,8 @@ public:
     int port() const { return bound_port_; }
     const SceneRuntime& scene() const { return scene_; }
     const PlayerWorld& world() const { return world_; }
+    const InteractionMap& interactions() const { return interactions_; }
+    const std::string& authToken() const { return options_.auth_token; }
 
 private:
     struct WsClient {
@@ -92,9 +103,33 @@ private:
     json::Value buildState() const;
     json::Value buildError(const std::string& code, const std::string& message) const;
 
+    // Player-mode interaction handlers (all authority stays in the host).
+    void handleChat(WsClient& client, const json::Value& msg);
+    void handleTouch(WsClient& client, const json::Value& msg);
+    void handleSit(WsClient& client, const json::Value& msg);
+    void handleStand(WsClient& client);
+    void handlePay(WsClient& client, const json::Value& msg);
+    void broadcastJson(const json::Value& value);
+    void broadcastChat(bool from_object, const std::string& entity, const std::string& name, const std::string& text);
+    json::Value buildWalletJson() const;
+    bool tokenAuthorized(const std::string& header_token, const std::string& query) const;
+
+    struct ChatEntry {
+        double time_ms{0.0};
+        bool from_object{false};
+        std::string entity;
+        std::string name;
+        std::string text;
+    };
+
     HostOptions options_;
     SceneRuntime scene_;
     PlayerWorld world_;
+    InteractionMap interactions_;
+    int wallet_balance_{0};
+    uint64_t pay_receipt_seq_{0};
+    double last_chat_ms_{-1e9};
+    std::vector<ChatEntry> chat_log_;
     std::string web_root_canonical_;
     int listen_fd_{-1};
     int bound_port_{0};

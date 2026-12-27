@@ -10,6 +10,7 @@
 #include "scene.h"
 
 #include <cstdint>
+#include <string>
 
 namespace wv {
 
@@ -22,6 +23,9 @@ struct PlayerState {
     float vertical_velocity{0.0f};
     bool on_ground{true};
     bool flying{false};
+    bool sitting{false};          // seated on a seat target (movement is blocked until standing)
+    std::string seat_id;          // seat identifier while sitting ("" otherwise)
+    float eye_height{1.7f};       // eye height above z: standing 1.7, seated lower (set on sit)
     uint64_t seq{0};
 };
 
@@ -60,9 +64,20 @@ public:
     // Advance the simulation by dt seconds.
     void step(float dt);
 
+    // Sit down at a seat target (hip point = x/y/z, facing yaw). The point must
+    // satisfy the scene visibility policy. Movement input is released.
+    bool sitAt(float x, float y, float z, float yaw, float seated_eye_height, const std::string& seat_id,
+               std::string& out_error);
+
+    // Stand up from the current seat: tries to step slightly behind the seat
+    // (inside the layer policy), otherwise stands at the seat point. No-op when
+    // not sitting. Returns true if the player was sitting.
+    bool standUp();
+
     const PlayerState& state() const { return state_; }
     PlayerWorld& world_mut() { return *this; }
-    float eyeHeight() const { return kEyeHeight; }
+    // Current eye height above the feet/hip z (1.7 standing, seat value while sitting).
+    float eyeHeight() const { return state_.eye_height; }
     float groundZAt(float x, float y) const { return scene_->groundZAt(x, y); }
     float ceilingZ() const { return ceiling_z_; }
     float floorZ() const { return floor_z_; }

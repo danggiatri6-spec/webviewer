@@ -90,7 +90,75 @@ bool PlayerWorld::init(const SceneRuntime& scene, float spawn_x, float spawn_y, 
     state_.yaw = wrapAngle(std::isfinite(spawn_yaw) ? spawn_yaw : 0.0f);
     state_.pitch = 0.0f;
     state_.on_ground = true;
+    state_.flying = false;
+    state_.sitting = false;
+    state_.seat_id.clear();
+    state_.eye_height = kEyeHeight;
     state_.seq = 0;
+    return true;
+}
+
+bool PlayerWorld::sitAt(float x, float y, float z, float yaw, float seated_eye_height, const std::string& seat_id,
+                        std::string& out_error)
+{
+    if (!scene_) {
+        out_error = "world is not initialised";
+        return false;
+    }
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(yaw) ||
+        !std::isfinite(seated_eye_height)) {
+        out_error = "seat target contains non-finite values";
+        return false;
+    }
+    // Fail-closed: a seat outside the unified layer policy cannot be used.
+    if (!scene_->pointVisible(x, y, z)) {
+        out_error = "seat target is outside the scene layer bounds";
+        return false;
+    }
+    state_.x = x;
+    state_.y = y;
+    state_.z = z;
+    state_.yaw = wrapAngle(yaw);
+    state_.pitch = 0.0f;
+    state_.vertical_velocity = 0.0f;
+    state_.flying = false;
+    state_.on_ground = false;
+    state_.sitting = true;
+    state_.seat_id = seat_id;
+    state_.eye_height = std::clamp(seated_eye_height, 0.3f, 2.5f);
+    pending_ = PlayerInput{}; // release held movement so sitting is stable
+    ++state_.seq;
+    return true;
+}
+
+bool PlayerWorld::standUp()
+{
+    if (!scene_ || !state_.sitting) return false;
+    // Try a small step behind the seat (opposite of the facing direction) so the
+    // player does not end up inside the seat mesh; fall back to the seat point.
+    float bx = state_.x - std::cos(state_.yaw) * 0.45f;
+    float by = state_.y - std::sin(state_.yaw) * 0.45f;
+    float ground = scene_->groundZAt(bx, by);
+    if (!scene_->pointVisible(bx, by, ground)) {
+        bx = state_.x;
+        by = state_.y;
+        ground = scene_->groundZAt(bx, by);
+        if (!scene_->pointVisible(bx, by, ground)) {
+            // Stay seated if there is nowhere valid to stand (fail-closed).
+            return false;
+        }
+    }
+    state_.x = bx;
+    state_.y = by;
+    state_.z = ground;
+    state_.vertical_velocity = 0.0f;
+    state_.on_ground = true;
+    state_.flying = false;
+    state_.sitting = false;
+    state_.seat_id.clear();
+    state_.eye_height = kEyeHeight;
+    pending_ = PlayerInput{};
+    ++state_.seq;
     return true;
 }
 
@@ -126,17 +194,40 @@ void PlayerWorld::step(float dt)
     if (dt <= 0.0f) return;
     dt = std::min(dt, 0.1f); // never integrate huge steps after a stall
 
+    // Looking around is always allowed (also while seated).
+    state_.yaw = wrapAngle(state_.yaw + pending_.look_dyaw);
+    state_.pitch = std::clamp(state_.pitch + pending_.look_dpitch, -1.45f, 1.45f);
+    pending_.look_dyaw = 0.0f;
+    pending_.look_dpitch = 0.0f;
+
+    if (state_.sitting) {
+        // Seated: no walking, jumping or flying. Any movement intent stands up
+        // (and is consumed by standing; the next input moves the player).
+        const bool wants_move = std::fabs(pending_.move_forward) > 0.01f ||
+                                std::fabs(pending_.move_strafe) > 0.01f || pending_.jump;
+        pending_.toggle_fly = false;
+        pending_.jump = false;
+        pending_.vertical = 0.0f;
+        if (!wants_move) {
+            ++state_.seq;
+            return;
+        }
+        pending_.move_forward = 0.0f;
+        pending_.move_strafe = 0.0f;
+        pending_.run = false;
+        if (!standUp()) {
+            ++state_.seq;
+            return;
+        }
+        // Fall through: the player is standing at a valid ground point.
+    }
+
     if (pending_.toggle_fly) {
         state_.flying = !state_.flying;
         state_.vertical_velocity = 0.0f;
         if (state_.flying) state_.on_ground = false;
         pending_.toggle_fly = false;
     }
-
-    state_.yaw = wrapAngle(state_.yaw + pending_.look_dyaw);
-    state_.pitch = std::clamp(state_.pitch + pending_.look_dpitch, -1.45f, 1.45f);
-    pending_.look_dyaw = 0.0f;
-    pending_.look_dpitch = 0.0f;
 
     float mf = std::clamp(pending_.move_forward, -1.0f, 1.0f);
     float ms = std::clamp(pending_.move_strafe, -1.0f, 1.0f);

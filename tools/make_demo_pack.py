@@ -2,9 +2,11 @@
 """Generate the webviewer demo Scene Pack (inrealm-scene-pack v2, .inrealm).
 
 Pure Python standard library: builds a procedural island heightmap PNG, an
-RGB splatmap PNG (R=Sand, G=Grass, B=Rock), water.json and two small
-low-poly GLB models (a lighthouse and a coastal tree), then packs them into a
-ZIP with exactly the assets referenced by manifest.json.
+RGB splatmap PNG (R=Sand, G=Grass, B=Rock), water.json and small low-poly GLB
+models (lighthouse, dock, coastal tree, a sittable bench and a tip jar), then
+packs them into a ZIP with exactly the assets referenced by manifest.json.
+A player-mode interaction sidecar (<output>.interactions.json) is written next
+to the pack: bench = seat, tip_jar = pay target, models = touch lines.
 
 Usage: make_demo_pack.py [output.inrealm]
 """
@@ -315,6 +317,37 @@ def build_dock() -> bytes:
     return g.build()
 
 
+def build_bench() -> bytes:
+    """A park bench facing local -Y (backrest on the local +Y side). Seat top at z=0.56,
+    so the seat hip target is the model origin + (0, 0, 0.6)."""
+    wood = (0.58, 0.40, 0.22)
+    wood_dark = (0.36, 0.24, 0.14)
+    iron = (0.20, 0.21, 0.23)
+    g = GlbBuilder()
+    g.add_box(0.0, 0.0, 0.50, 2.0, 0.62, 0.12, wood)          # seat slab (top 0.56)
+    g.add_box(0.0, 0.30, 0.86, 2.0, 0.08, 0.34, wood)         # backrest
+    g.add_box(0.0, 0.30, 1.14, 2.0, 0.08, 0.18, wood)
+    for x in (-0.82, 0.82):
+        g.add_box(x, 0.0, 0.25, 0.10, 0.5, 0.5, iron)          # legs under the seat
+        g.add_box(x, 0.29, 0.72, 0.08, 0.08, 0.6, iron)        # back posts
+    g.add_box(0.0, 0.0, 0.42, 1.7, 0.12, 0.08, wood_dark)      # under-seat stretcher
+    return g.build()
+
+
+def build_tip_jar() -> bytes:
+    """A small wooden tip chest with a brass lid and a slot (pay target)."""
+    wood = (0.52, 0.34, 0.18)
+    wood_dark = (0.34, 0.22, 0.12)
+    brass = (0.86, 0.70, 0.30)
+    paper = (0.95, 0.93, 0.86)
+    g = GlbBuilder()
+    g.add_box(0.0, 0.0, 0.38, 0.56, 0.56, 0.76, wood)          # chest body 0..0.76
+    g.add_box(0.0, 0.0, 0.80, 0.62, 0.62, 0.08, brass)         # lid
+    g.add_box(0.0, 0.0, 0.86, 0.30, 0.05, 0.04, wood_dark)     # coin slot
+    g.add_box(0.0, -0.285, 0.50, 0.36, 0.02, 0.24, paper)      # note on the front face
+    return g.build()
+
+
 # ---------------------------------------------------------------------------
 # Pack assembly
 # ---------------------------------------------------------------------------
@@ -356,6 +389,14 @@ def main() -> int:
     lighthouse_glb = build_lighthouse()
     tree_glb = build_coastal_tree()
     dock_glb = build_dock()
+    bench_glb = build_bench()
+    tip_jar_glb = build_tip_jar()
+
+    # Interactive props right next to the default spawn (0, 0): a bench that is
+    # within sitting reach and a tip jar that is within touch/pay reach.
+    bench_xy = (2.2, 0.9)
+    bench_yaw = -1.19  # backrest opposite the direction the seated player faces (towards the spawn)
+    tip_xy = (2.4, -1.6)
 
     lighthouse_xy = (16.0, 11.0)
     tree_positions = [(-26.0, 22.0), (-12.0, 36.0), (24.0, -14.0)]
@@ -376,6 +417,16 @@ def main() -> int:
             "id": "dock", "name": "Wooden Dock", "asset": "assets/models/dock.glb",
             "position": [round(dock_xy[0], 3), round(dock_xy[1], 3), 0.0],
             "rotation": yaw_to_quat(dock_yaw), "scale": [1.0, 1.0, 1.0],
+        },
+        {
+            "id": "bench", "name": "Sea View Bench", "asset": "assets/models/bench.glb",
+            "position": [bench_xy[0], bench_xy[1], round(ground_z(grid, *bench_xy) - 0.02, 3)],
+            "rotation": yaw_to_quat(bench_yaw), "scale": [1.0, 1.0, 1.0],
+        },
+        {
+            "id": "tip_jar", "name": "Tip Chest", "asset": "assets/models/tip-jar.glb",
+            "position": [tip_xy[0], tip_xy[1], round(ground_z(grid, *tip_xy) - 0.02, 3)],
+            "rotation": yaw_to_quat(0.6), "scale": [1.0, 1.0, 1.0],
         },
     ]
     for i, (tx, ty) in enumerate(tree_positions):
@@ -420,6 +471,8 @@ def main() -> int:
         ("assets/models/lighthouse.glb", lighthouse_glb),
         ("assets/models/dock.glb", dock_glb),
         ("assets/models/coastal-tree.glb", tree_glb),
+        ("assets/models/bench.glb", bench_glb),
+        ("assets/models/tip-jar.glb", tip_jar_glb),
     ]
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_STORED) as zf:
         for name, data in files:
@@ -427,9 +480,45 @@ def main() -> int:
             zi.external_attr = 0o100644 << 16
             zf.writestr(zi, data)
 
+    # Player-mode interaction sidecar (the .inrealm format itself has no
+    # interaction fields, so the webviewer host reads this file next to the pack).
+    interactions = {
+        "player": {"name": "访客"},
+        "wallet": {"currency": "L$", "startingBalance": 1000},
+        "models": {
+            "lighthouse": {
+                "label": "灯塔",
+                "touch": {"say": "灯塔的镜面缓缓转动，一束光扫过海面。", "distance": 40},
+            },
+            "dock": {
+                "label": "木栈桥",
+                "touch": {"say": "木板在脚下吱呀作响，海水拍打着桥墩。", "distance": 25},
+            },
+            "tree_1": {"label": "海岸松", "touch": {"say": "海风穿过针叶，发出沙沙声。", "distance": 8}},
+            "tree_2": {"label": "海岸松", "touch": {"say": "树皮上留着一道旧刻痕。", "distance": 8}},
+            "tree_3": {"label": "海岸松", "touch": {"say": "树下很凉快。", "distance": 8}},
+            "bench": {
+                "label": "观海长椅",
+                "touch": {"say": "长椅正对着海湾，很适合坐下来歇一会儿。", "distance": 6},
+                "seat": {"id": "bench_seat", "offset": [0.0, 0.0, 0.6], "yaw": -158.0,
+                         "eyeHeight": 0.85, "range": 3.0},
+            },
+            "tip_jar": {
+                "label": "小费箱",
+                "touch": {"say": "木箱上贴着字条：“沙盒 L$ 小费，谢谢支持！”", "distance": 6},
+                "pay": {"label": "小费箱", "thank": "叮！小费箱收到了你投的 L$%amount，谢谢你！",
+                        "presets": [5, 10, 25], "maxAmount": 500},
+            },
+        },
+    }
+    inter_path = out_path.with_suffix(".interactions.json")
+    inter_bytes = (json.dumps(interactions, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    inter_path.write_bytes(inter_bytes)
+
     print(f"wrote {out_path} ({out_path.stat().st_size} bytes)")
     for name, data in files:
         print(f"  {name}: {len(data)} bytes")
+    print(f"wrote {inter_path} ({len(inter_bytes)} bytes)")
     return 0
 
 

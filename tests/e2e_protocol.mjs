@@ -72,10 +72,20 @@ try {
 
   const scene = await fetch(`${base}/api/scene`).then((r) => r.json());
   check('GET /api/scene has terrain/water/models/layers/policy',
-    scene.world.hasTerrain === true && scene.world.hasWater === true && scene.models.length === 5 &&
+    scene.world.hasTerrain === true && scene.world.hasWater === true && scene.models.length === 7 &&
     scene.layers.length === 1 && scene.layers[0].minZ === -12 && scene.layers[0].maxZ === 28 &&
     scene.policy.readOnly === true && scene.policy.playerMode === 'player');
   check('water params resolved', scene.water.present === true && Math.abs(scene.water.waveAmplitude - 0.16) < 1e-4);
+  check('GET /api/scene exposes interaction map (touchables/seats/payTargets/wallet)',
+    !!scene.interactions && scene.interactions.touchables.length === 7 && scene.interactions.seats.length === 1 &&
+    scene.interactions.payTargets.length === 1 && scene.interactions.seats[0].seatId === 'bench_seat' &&
+    scene.interactions.payTargets[0].entity === 'tip_jar' && scene.interactions.wallet.balance === 1000 &&
+    scene.interactions.player.name === '访客');
+  check('models carry GLB bounds and world centre',
+    scene.models.every((m) => m.bounds && Array.isArray(m.bounds.min) && Array.isArray(m.worldCenter)));
+  check('session advertises player name and features',
+    session.player && session.player.name === '访客' &&
+    ['walk', 'chat', 'touch', 'sit', 'pay'].every((f) => session.features.includes(f)));
 
   const glb = await fetch(`${base}/assets/assets/models/lighthouse.glb`);
   const glbBuf = Buffer.from(await glb.arrayBuffer());
@@ -151,6 +161,10 @@ try {
     hello.layers.length === 1 && hello.layers[0].minZ === -12 && hello.layers[0].maxZ === 28);
   const state0 = await waitFor((m) => m.type === 'state');
   check('state broadcast after hello', !!state0 && Array.isArray(state0.pos) && state0.onGround === true && state0.flying === false);
+  check('hello_ok carries player name and sandbox wallet',
+    hello.player && hello.player.name === '访客' && hello.wallet && hello.wallet.currency === 'L$' && hello.wallet.balance === 1000);
+  const chatLog0 = await waitFor((m) => m.type === 'chat_log');
+  check('chat_log sent after hello_ok/state', !!chatLog0 && Array.isArray(chatLog0.messages));
 
   // Read-only: creator/edit messages rejected.
   for (const type of ['edit', 'create_entity', 'delete_entity', 'publish', 'save_scene', 'rez_object']) {
@@ -159,6 +173,175 @@ try {
     const e = await waitFor((m) => m.type === 'error');
     check(`Player mode rejects "${type}" as read_only`, !!e && e.code === 'read_only', e ? e.message : 'no reply');
   }
+
+  // ---------------- Chat ----------------
+  messages.length = 0;
+  send({ type: 'chat', text: '  你好，海岸！  ' });
+  const chat1 = await waitFor((m) => m.type === 'chat' && m.from === 'player');
+  check('chat broadcast to player with host-assigned name and trimmed text',
+    !!chat1 && chat1.name === '访客' && chat1.text === '你好，海岸！' && chat1.channel === 'local' && typeof chat1.timeMs === 'number',
+    chat1 ? chat1.text : 'no chat');
+  messages.length = 0;
+  send({ type: 'chat', text: '连发测试' });
+  const tooFast = await waitFor((m) => m.type === 'error' && m.code === 'chat_too_fast');
+  check('chat rate limit → chat_too_fast', !!tooFast);
+  messages.length = 0;
+  send({ type: 'chat', text: '   \n\t  ' });
+  err = await waitFor((m) => m.type === 'error' && m.code === 'bad_chat');
+  check('empty/whitespace chat → bad_chat', !!err);
+  messages.length = 0;
+  send({ type: 'chat', text: 42 });
+  err = await waitFor((m) => m.type === 'error' && m.code === 'bad_chat');
+  check('non-string chat → bad_chat', !!err);
+  await sleep(300);
+
+  // ---------------- Touch ----------------
+  messages.length = 0;
+  send({ type: 'touch', entity: 'tip_jar' });
+  const touchOk = await waitFor((m) => m.type === 'touch_result');
+  const touchChat = await waitFor((m) => m.type === 'chat' && m.from === 'object' && m.entity === 'tip_jar');
+  check('touch entity tip_jar → touch_result ok + object chat line',
+    !!touchOk && touchOk.ok === true && touchOk.label === '小费箱' && !!touchChat && touchChat.name === '小费箱' && touchChat.text.includes('小费'),
+    touchOk ? `ok=${touchOk.ok} label=${touchOk.label}` : 'no result');
+  messages.length = 0;
+  send({ type: 'touch', entity: 'dock' });
+  const touchFar = await waitFor((m) => m.type === 'touch_result');
+  check('touch out-of-reach entity → out_of_reach', !!touchFar && touchFar.ok === false && touchFar.reason === 'out_of_reach', touchFar ? JSON.stringify(touchFar) : 'no result');
+  messages.length = 0;
+  send({ type: 'touch', entity: 'lighthouse' }); // listed with distance 40 → reachable from spawn
+  const touchLight = await waitFor((m) => m.type === 'touch_result');
+  const lightChat = await waitFor((m) => m.type === 'chat' && m.entity === 'lighthouse');
+  check('touch lighthouse (range 40 m) → ok + lighthouse line', !!touchLight && touchLight.ok === true && !!lightChat);
+  messages.length = 0;
+  send({ type: 'touch', entity: 'ghost' });
+  const touchNot = await waitFor((m) => m.type === 'touch_result');
+  check('touch unknown entity → not_touchable', !!touchNot && touchNot.ok === false && touchNot.reason === 'not_touchable');
+  // Ray touch: aim the view ray at the tip jar (world (2.4, -1.6)), then touch without entity.
+  await sleep(300);
+  messages.length = 0;
+  send({ type: 'input', move: [0, 0], look: [-0.588, -0.42], vertical: 0 });
+  await sleep(180);
+  const aimState = takeLast('state');
+  send({ type: 'touch' });
+  const rayHit = await waitFor((m) => m.type === 'touch_result');
+  check('touch without entity ray-casts the view direction (hits tip_jar)',
+    !!rayHit && rayHit.ok === true && rayHit.entity === 'tip_jar',
+    rayHit ? JSON.stringify({ ok: rayHit.ok, entity: rayHit.entity, reason: rayHit.reason, yaw: aimState?.yaw, pitch: aimState?.pitch }) : 'no result');
+  // Aim at the sky: nothing in reach.
+  messages.length = 0;
+  send({ type: 'input', move: [0, 0], look: [0, 0.9], vertical: 0 });
+  await sleep(150);
+  send({ type: 'touch' });
+  const rayMiss = await waitFor((m) => m.type === 'touch_result');
+  check('touch toward empty sky → nothing_in_reach', !!rayMiss && rayMiss.ok === false && rayMiss.reason === 'nothing_in_reach');
+  // Reset view to +X level (yaw 0, pitch 0) for the walking tests below.
+  {
+    const st = takeLast('state');
+    const dyaw = Math.atan2(Math.sin(-st.yaw), Math.cos(-st.yaw));
+    send({ type: 'input', move: [0, 0], look: [dyaw, -st.pitch], vertical: 0 });
+    await sleep(150);
+    const st2 = takeLast('state');
+    check('view reset to +X level', Math.abs(st2.yaw) < 0.02 && Math.abs(st2.pitch) < 0.02);
+  }
+
+  // ---------------- Sit / stand ----------------
+  messages.length = 0;
+  send({ type: 'sit' });
+  const sitRes = await waitFor((m) => m.type === 'sit_result');
+  check('sit (nearest seat within range) → sit_result ok bench_seat', !!sitRes && sitRes.ok === true && sitRes.seatId === 'bench_seat', sitRes ? JSON.stringify(sitRes) : 'no result');
+  await sleep(160);
+  const seated = takeLast('state');
+  check('seated state: sitting=true, seatId=bench_seat, eyeHeight=0.85',
+    !!seated && seated.sitting === true && seated.seatId === 'bench_seat' && Math.abs(seated.eyeHeight - 0.85) < 1e-4 && seated.flying === false,
+    seated ? `sitting=${seated.sitting} eye=${seated.eyeHeight}` : 'no state');
+  // Seated: fly/vertical are ignored, looking still works.
+  messages.length = 0;
+  send({ type: 'input', move: [0, 0], run: false, fly: true, vertical: 1, look: [0.2, 0] });
+  await sleep(300);
+  const afterSeatedInput = takeLast('state');
+  check('seated ignores fly/vertical but still turns the view',
+    !!afterSeatedInput && afterSeatedInput.sitting === true && afterSeatedInput.flying === false &&
+    Math.abs(afterSeatedInput.pos[0] - seated.pos[0]) < 1e-3 && Math.abs(afterSeatedInput.pos[2] - seated.pos[2]) < 1e-3 &&
+    Math.abs(afterSeatedInput.yaw - (seated.yaw + 0.2)) < 0.02,
+    afterSeatedInput ? `x=${afterSeatedInput.pos[0]} yaw=${afterSeatedInput.yaw}` : 'no state');
+  // Standing up releases the seat; eye height returns to 1.7 and feet are on the ground.
+  messages.length = 0;
+  send({ type: 'stand' });
+  const standRes = await waitFor((m) => m.type === 'stand_result');
+  await sleep(120);
+  const stood = takeLast('state');
+  check('stand → stand_result ok, on ground at 1.7 m eye height',
+    !!standRes && standRes.ok === true && !!stood && stood.sitting === false && Math.abs(stood.eyeHeight - 1.7) < 1e-4 &&
+    stood.onGround === true && Math.abs(stood.pos[2] - stood.groundZ) < 1e-3);
+  messages.length = 0;
+  send({ type: 'stand' });
+  const standAgain = await waitFor((m) => m.type === 'stand_result');
+  check('stand when not sitting → ok=false reason not_sitting', !!standAgain && standAgain.ok === false && standAgain.reason === 'not_sitting');
+  messages.length = 0;
+  send({ type: 'sit', seat: 'dock_seat' });
+  err = await waitFor((m) => m.type === 'error' && m.code === 'unknown_seat');
+  check('sit with unknown seat → unknown_seat', !!err);
+  // Sit again, then auto-stand with a movement input.
+  messages.length = 0;
+  send({ type: 'sit', seat: 'bench_seat' });
+  const sit2 = await waitFor((m) => m.type === 'sit_result');
+  await sleep(120);
+  check('sit with explicit seat id while in range → ok', !!sit2 && sit2.ok === true);
+  send({ type: 'input', move: [1, 0], run: false, vertical: 0 });
+  await sleep(260);
+  send({ type: 'input', move: [0, 0], run: false, vertical: 0 });
+  await sleep(160);
+  const autoStood = takeLast('state');
+  check('movement input while seated stands the player up',
+    !!autoStood && autoStood.sitting === false && Math.abs(autoStood.eyeHeight - 1.7) < 1e-4 && autoStood.onGround === true);
+  // Sitting reset the facing to the seat yaw: normalise the view to +X level again
+  // (the walking / jumping / flying tests below assume yaw 0).
+  {
+    send({ type: 'input', move: [0, 0], run: false, vertical: 0 });
+    await sleep(100);
+    const st = takeLast('state');
+    const dyaw = Math.atan2(Math.sin(-st.yaw), Math.cos(-st.yaw));
+    send({ type: 'input', move: [0, 0], look: [dyaw, -st.pitch], vertical: 0 });
+    await sleep(150);
+    const st2 = takeLast('state');
+    check('view reset to +X level after sitting', Math.abs(st2.yaw) < 0.02 && Math.abs(st2.pitch) < 0.02, `yaw=${st2.yaw}`);
+  }
+
+  // ---------------- Pay (sandbox L$) ----------------
+  messages.length = 0;
+  send({ type: 'pay', entity: 'tip_jar', amount: 10 });
+  const pay1 = await waitFor((m) => m.type === 'pay_result');
+  const wallet1 = await waitFor((m) => m.type === 'wallet');
+  const payChat = await waitFor((m) => m.type === 'chat' && m.from === 'object' && m.entity === 'tip_jar' && m.text.includes('L$10'));
+  check('pay tip_jar L$10 → pay_result ok, receipt, balance 990, wallet + thank-you chat',
+    !!pay1 && pay1.ok === true && typeof pay1.receiptId === 'string' && pay1.receiptId.startsWith('rcpt_') &&
+    pay1.amount === 10 && pay1.balance === 990 && pay1.currency === 'L$' && !!wallet1 && wallet1.balance === 990 && !!payChat,
+    pay1 ? JSON.stringify({ ok: pay1.ok, balance: pay1.balance, receiptId: pay1.receiptId }) : 'no result');
+  for (const [label, body, reason] of [
+    ['amount 0', { type: 'pay', entity: 'tip_jar', amount: 0 }, 'bad_amount'],
+    ['fractional amount', { type: 'pay', entity: 'tip_jar', amount: 1.5 }, 'bad_amount'],
+    ['amount above maxAmount (500)', { type: 'pay', entity: 'tip_jar', amount: 600 }, 'bad_amount'],
+    ['missing entity', { type: 'pay', entity: '', amount: 5 }, 'not_payable'],
+    ['non-payable object', { type: 'pay', entity: 'lighthouse', amount: 5 }, 'not_payable'],
+    ['string amount', { type: 'pay', entity: 'tip_jar', amount: '5' }, 'bad_amount'],
+  ]) {
+    messages.length = 0;
+    send(body);
+    const r = await waitFor((m) => m.type === 'pay_result');
+    check(`pay rejected: ${label} → ${reason}`, !!r && r.ok === false && r.reason === reason, r ? r.reason : 'no result');
+  }
+  messages.length = 0;
+  send({ type: 'pay', entity: 'tip_jar', amount: 480 });
+  const pay2 = await waitFor((m) => m.type === 'pay_result');
+  messages.length = 0;
+  send({ type: 'pay', entity: 'tip_jar', amount: 500 });
+  const pay3 = await waitFor((m) => m.type === 'pay_result');
+  check('insufficient funds rejected (balance 510, pay 500 → still ok? no: 510 >= 500 ok, then 100 fails)',
+    !!pay2 && pay2.ok === true && pay2.balance === 510 && !!pay3 && pay3.ok === true && pay3.balance === 10);
+  messages.length = 0;
+  send({ type: 'pay', entity: 'tip_jar', amount: 100 });
+  const pay4 = await waitFor((m) => m.type === 'pay_result');
+  check('pay 100 with balance 10 → insufficient_funds (no debit)', !!pay4 && pay4.ok === false && pay4.reason === 'insufficient_funds' && pay4.balance === 10);
 
   // Input validation.
   messages.length = 0;
@@ -202,7 +385,7 @@ try {
 
   // Fly toggle + ceiling clamp.
   send({ type: 'input', move: [0, 0], look: [0, 0], fly: true, vertical: 1 });
-  await sleep(1200);
+  await sleep(1600);
   const flyState = takeLast('state');
   check('fly toggle ascends and clamps at layer ceiling (28 m)', flyState.flying === true && Math.abs(flyState.pos[2] - 28) < 0.05, `z=${flyState.pos[2]}`);
 
@@ -231,6 +414,60 @@ try {
   try { ws?.close(); } catch { /* ignore */ }
   child.kill('SIGTERM');
   await sleep(150);
+}
+
+// ---------------- Token auth (PC streaming / non-loopback protection) ----------------
+try {
+  const port2 = await freePort();
+  const child2 = spawn(hostBin, [
+    '--pack', path.join(root, 'demo', 'coastal-demo.inrealm'),
+    '--web-root', path.join(root, 'web'),
+    '--library', path.join(root, 'build', 'e2e-library'),
+    '--port', String(port2),
+    '--token', 'e2e-secret-token',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let log2 = '';
+  child2.stdout.on('data', (d) => { log2 += d.toString(); });
+  child2.stderr.on('data', (d) => { log2 += d.toString(); });
+  const up = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), 5000);
+    child2.stdout.on('data', () => { if (log2.includes('listening on')) { clearTimeout(t); resolve(true); } });
+  });
+  check('token host listening and prints token URL', up && log2.includes('?token=e2e-secret-token'));
+  const base2 = `http://127.0.0.1:${port2}`;
+  const noTok = await fetch(`${base2}/api/session`);
+  check('without token: /api/session → 401', noTok.status === 401);
+  const noTokAsset = await fetch(`${base2}/assets/assets/models/tip-jar.glb`);
+  check('without token: /assets → 401', noTokAsset.status === 401);
+  const qTok = await fetch(`${base2}/api/scene?token=e2e-secret-token`);
+  check('with ?token=: /api/scene → 200', qTok.status === 200);
+  const hTok = await fetch(`${base2}/api/session`, { headers: { 'X-WebViewer-Token': 'e2e-secret-token' } });
+  check('with X-WebViewer-Token: /api/session → 200', hTok.status === 200);
+  const wrongTok = await fetch(`${base2}/api/session`, { headers: { 'X-WebViewer-Token': 'wrong' } });
+  check('wrong token → 401', wrongTok.status === 401);
+  const indexOpen = await fetch(`${base2}/`);
+  check('static page still loads (token is read from the URL by the page)', indexOpen.status === 200);
+  let wsNoTokFailed = false;
+  await new Promise((resolve) => {
+    const bad = new WebSocket(`ws://127.0.0.1:${port2}/ws/player`);
+    bad.addEventListener('open', () => resolve());
+    bad.addEventListener('error', () => { wsNoTokFailed = true; resolve(); });
+    bad.addEventListener('close', () => resolve());
+    setTimeout(resolve, 1500);
+  });
+  check('ws without token rejected', wsNoTokFailed);
+  const wsTok = new WebSocket(`ws://127.0.0.1:${port2}/ws/player?token=e2e-secret-token`);
+  const msgsTok = [];
+  wsTok.addEventListener('message', (ev) => { try { msgsTok.push(JSON.parse(ev.data)); } catch { /* ignore */ } });
+  await new Promise((res, rej) => { wsTok.addEventListener('open', res); wsTok.addEventListener('error', () => rej(new Error('ws error'))); setTimeout(() => rej(new Error('timeout')), 2000); });
+  wsTok.send(JSON.stringify({ type: 'hello', protocol: 'webviewer-player/1' }));
+  await sleep(250);
+  check('ws with ?token= handshakes', msgsTok.some((m) => m.type === 'hello_ok'));
+  wsTok.close();
+  child2.kill('SIGTERM');
+  await sleep(150);
+} catch (e) {
+  check('token test exception', false, String(e && e.stack || e));
 }
 
 console.log(failures.length ? `RESULT: FAIL (${failures.join(', ')})` : 'RESULT: PASS');

@@ -6,6 +6,9 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 
 namespace {
@@ -30,9 +33,11 @@ void printUsage(const char* argv0)
         "  --library <dir>     local scene library directory\n"
         "                      (default: $XDG_DATA_HOME/webviewer/library or ~/.local/share/webviewer/library)\n"
         "  --web-root <dir>    directory containing the three.js front-end (default: ./web next to repo)\n"
-        "  --bind <addr>       loopback address to bind (default: 127.0.0.1)\n"
+        "  --bind <addr>       address to bind (default: 127.0.0.1; 0.0.0.0 = LAN / phone streaming)\n"
         "  --port <n>          TCP port, 0 = ephemeral (default: 8040)\n"
         "  --spawn <x,y[,yaw]> explicit spawn point in region-local meters (default: auto, scene centre)\n"
+        "  --interactions <f>  interaction sidecar JSON (touch/seat/pay); default: <pack>.interactions.json if present\n"
+        "  --token <t>         require a shared token on /api, /assets and /ws (auto-generated for non-loopback --bind)\n"
         "  --verbose           log connection events to stderr\n"
         "  --help              show this help\n",
         argv0);
@@ -141,6 +146,14 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "error: %s\n", err.c_str());
                 return 2;
             }
+        } else if (arg == "--interactions") {
+            opts.interactions_path = needValue("--interactions");
+        } else if (arg == "--token") {
+            opts.auth_token = needValue("--token");
+            if (opts.auth_token.empty()) {
+                std::fprintf(stderr, "error: --token must not be empty\n");
+                return 2;
+            }
         } else if (arg == "--verbose") {
             opts.verbose = true;
         } else {
@@ -173,6 +186,29 @@ int main(int argc, char** argv)
     const std::string display_host = opts.bind_address == "0.0.0.0" ? "127.0.0.1" : opts.bind_address;
     std::printf("webviewer-host listening on http://%s:%d (scene=%s, title=\"%s\", player-mode=read-only)\n",
                 display_host.c_str(), host.port(), host.scene().sceneId().c_str(), host.scene().title().c_str());
+    if (!host.authToken().empty()) {
+        std::printf("auth token required for API/assets/ws: http://%s:%d/?token=%s\n", display_host.c_str(), host.port(),
+                    host.authToken().c_str());
+        if (opts.generated_token) std::fprintf(stderr, "[host] generated session token for non-loopback bind (%s)\n", opts.bind_address.c_str());
+    }
+    if (opts.bind_address == "0.0.0.0" || opts.bind_address == "::") {
+        // Enumerate LAN IPv4 addresses so a phone on the same Wi-Fi can open the URL directly.
+        ifaddrs* ifs = nullptr;
+        if (getifaddrs(&ifs) == 0) {
+            for (ifaddrs* it = ifs; it; it = it->ifa_next) {
+                if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET) continue;
+                const auto* sin = reinterpret_cast<const sockaddr_in*>(it->ifa_addr);
+                char ip[INET_ADDRSTRLEN] = {0};
+                if (!inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip))) continue;
+                if (std::strncmp(ip, "127.", 4) == 0) continue;
+                if (!host.authToken().empty())
+                    std::printf("LAN (phone / same Wi-Fi): http://%s:%d/?token=%s\n", ip, host.port(), host.authToken().c_str());
+                else
+                    std::printf("LAN (phone / same Wi-Fi): http://%s:%d/\n", ip, host.port());
+            }
+            freeifaddrs(ifs);
+        }
+    }
     std::fflush(stdout);
 
     const int rc = host.run();

@@ -1,0 +1,81 @@
+{
+  "player": {
+    "name": "访客"
+  },
+  "wallet": {
+    "currency": "L$",
+    "startingBalance": 1000
+  },
+  "models": {
+    "lighthouse": {
+      "label": "灯塔",
+      "touch": {
+        "say": "灯塔的镜面缓缓转动，一束光扫过海面。",
+        "distance": 40
+      }
+    },
+    "dock": {
+      "label": "木栈桥",
+      "touch": {
+        "say": "木板在脚下吱呀作响，海水拍打着桥墩。",
+        "distance": 25
+      }
+    },
+    "tree_1": {
+      "label": "海岸松",
+      "touch": {
+        "say": "海风穿过针叶，发出沙沙声。",
+        "distance": 8
+      }
+    },
+    "tree_2": {
+      "label": "海岸松",
+      "touch": {
+        "say": "树皮上留着一道旧刻痕。",
+        "distance": 8
+      }
+    },
+    "tree_3": {
+      "label": "海岸松",
+      "touch": {
+        "say": "树下很凉快。",
+        "distance": 8
+      }
+    },
+    "bench": {
+      "label": "观海长椅",
+      "touch": {
+        "say": "长椅正对着海湾，很适合坐下来歇一会儿。",
+        "distance": 6
+      },
+      "seat": {
+        "id": "bench_seat",
+        "offset": [
+          0.0,
+          0.0,
+          0.6
+        ],
+        "yaw": -158.0,
+        "eyeHeight": 0.85,
+        "range": 3.0
+      }
+    },
+    "tip_jar": {
+      "label": "小费箱",
+      "touch": {
+        "say": "木箱上贴着字条：“沙盒 L$ 小费，谢谢支持！”",
+        "distance": 6
+      },
+      "pay": {
+        "label": "小费箱",
+        "thank": "叮！小费箱收到了你投的 L$%amount，谢谢你！",
+        "presets": [
+          5,
+          10,
+          25
+        ],
+        "maxAmount": 500
+      }
+    }
+  }
+}

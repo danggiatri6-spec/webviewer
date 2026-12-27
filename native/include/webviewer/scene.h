@@ -36,6 +36,13 @@ struct ModelSpec {
     float position[3]{0.0f, 0.0f, 0.0f}; // relative to anchor
     float rotation[4]{0.0f, 0.0f, 0.0f, 1.0f}; // quaternion xyzw
     float scale[3]{1.0f, 1.0f, 1.0f};
+    // World-space (region-local, anchor included) axis-aligned bounds derived
+    // from the GLB POSITION accessor min/max and the placement transform.
+    // has_bounds is false when the asset is not a readable GLB or has no bounds.
+    bool has_bounds{false};
+    float bounds_min[3]{0.0f, 0.0f, 0.0f};
+    float bounds_max[3]{0.0f, 0.0f, 0.0f};
+    float world_center[3]{0.0f, 0.0f, 0.0f}; // anchor + position
 };
 
 struct EnvSpec {

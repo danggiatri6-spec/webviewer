@@ -2,6 +2,7 @@
 // TEST(name) registers a function, main runs all and reports failures).
 
 #include "webviewer/heightmap.h"
+#include "webviewer/interactions.h"
 #include "webviewer/json.h"
 #include "webviewer/player_world.h"
 #include "webviewer/scene.h"
@@ -17,7 +18,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -347,7 +350,7 @@ TEST(scene_pack_demo_loads_and_derives_layer)
     CHECK_NEAR(scene.terrainSizeX(), 256.0f, 1e-4);
     CHECK_NEAR(scene.heightMin(), -4.0f, 1e-4);
     CHECK(scene.water().present);
-    CHECK(scene.models().size() == 5); // lighthouse, dock, 3 trees
+    CHECK(scene.models().size() == 7); // lighthouse, dock, 3 trees, bench, tip jar
     CHECK(scene.layers().size() == 1);
     // Layer Z range derived from terrain (anchor 0 + heightRange + skirt) and water pad.
     CHECK_NEAR(scene.layers()[0].min_z, -12.0f, 1e-4); // -4 - 8 skirt
@@ -560,6 +563,197 @@ TEST(player_world_footprint_polygon_blocks_exit)
     PlayerWorld ok;
     CHECK(ok.init(scene, 10.0f, 10.0f, 0.0f, err));
     CHECK_NEAR(ok.state().z, 0.0f, 1e-6);
+}
+
+// ---------------------------------------------------------------------------
+// Model bounds, interaction map and PlayerWorld sitting
+// ---------------------------------------------------------------------------
+
+TEST(demo_pack_model_bounds_and_interactions)
+{
+    using namespace wv;
+    const fs::path lib = makeTempDir("bounds_lib");
+    SceneRuntime scene;
+    std::string err;
+    CHECK(scene.loadPack((kRepoRoot / "demo" / "coastal-demo.inrealm").string(), lib.string(), err, nullptr));
+
+    const ModelSpec* lighthouse = nullptr;
+    const ModelSpec* bench = nullptr;
+    for (const auto& m : scene.models()) {
+        if (m.id == "lighthouse") lighthouse = &m;
+        if (m.id == "bench") bench = &m;
+        CHECK(m.has_bounds); // every demo GLB has POSITION accessor min/max
+    }
+    CHECK(lighthouse && bench);
+    if (lighthouse) {
+        // Lighthouse GLB: cone radius 2.6, height 15.2, placed at (16, 11).
+        CHECK(lighthouse->has_bounds);
+        CHECK(lighthouse->bounds_min[0] > 13.0f && lighthouse->bounds_min[0] < 13.6f);
+        CHECK(lighthouse->bounds_max[0] > 18.4f && lighthouse->bounds_max[0] < 19.0f);
+        CHECK(lighthouse->bounds_min[1] > 8.0f && lighthouse->bounds_min[1] < 8.6f);
+        CHECK(lighthouse->bounds_max[2] > lighthouse->world_center[2] + 14.5f);
+        CHECK(lighthouse->bounds_min[2] > lighthouse->world_center[2] - 0.6f);
+    }
+
+    // Sidecar next to the demo pack.
+    std::ifstream in((kRepoRoot / "demo" / "coastal-demo.interactions.json").string(), std::ios::binary);
+    CHECK(static_cast<bool>(in));
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    json::Value doc;
+    CHECK(json::parse(text, doc, err));
+    InteractionMap map;
+    CHECK(map.loadFromJson(doc, scene, err));
+    CHECK(map.fromSidecar());
+    CHECK(map.playerName() == "访客");
+    CHECK(map.startingBalance() == 1000);
+    CHECK(map.currency() == "L$");
+    CHECK(map.touchables().size() == 7);
+    CHECK(map.seats().size() == 1);
+    CHECK(map.payTargets().size() == 1);
+    const SeatSpec* seat = map.findSeat("bench_seat");
+    CHECK(seat != nullptr);
+    if (seat) {
+        CHECK(seat->entity == "bench");
+        CHECK_NEAR(seat->pos[0], 2.2f, 1e-3);
+        CHECK_NEAR(seat->pos[1], 0.9f, 1e-3);
+        CHECK_NEAR(seat->pos[2], bench->world_center[2] + 0.6f, 1e-4);
+        CHECK_NEAR(seat->yaw, -158.0f * 3.14159265f / 180.0f, 1e-4);
+        CHECK_NEAR(seat->eye_height, 0.85f, 1e-5);
+        CHECK_NEAR(seat->range, 3.0f, 1e-5);
+        CHECK(map.findSeat("bench") == seat);
+    }
+    const PayTargetSpec* pay = map.findPayTarget("tip_jar");
+    CHECK(pay != nullptr && pay->presets.size() == 3 && pay->presets[1] == 10 && pay->max_amount == 500);
+    const TouchSpec* tree = map.findTouch("tree_2");
+    CHECK(tree && tree->say.find("刻痕") != std::string::npos && tree->has_bounds);
+    CHECK(map.findTouch("nope") == nullptr);
+    // The API JSON exposes all three interaction lists.
+    const json::Value api = map.toApiJson();
+    CHECK(api.find("touchables")->array.size() == 7);
+    CHECK(api.find("seats")->array.size() == 1);
+    CHECK(api.find("payTargets")->array.size() == 1);
+    CHECK(api.find("wallet")->find("startingBalance")->number == 1000.0);
+
+    // Invalid sidecars are rejected with a reason.
+    auto badDoc = [&](const std::string& json_text) {
+        json::Value d;
+        std::string e2;
+        if (!json::parse(json_text, d, e2)) return false;
+        InteractionMap m2;
+        std::string e3;
+        return m2.loadFromJson(d, scene, e3);
+    };
+    CHECK(!badDoc(R"({"models":{"ghost":{"label":"x"}}})"));
+    CHECK(!badDoc(R"({"models":{"bench":{"seat":{"range":99}}}})"));
+    CHECK(!badDoc(R"({"models":{"tip_jar":{"pay":{"presets":[0]}}}})"));
+    CHECK(!badDoc(R"({"models":{"bench":{"seat":{"yaw":"north"}}}})"));
+    CHECK(!badDoc(R"({"wallet":{"startingBalance":-5}})"));
+    CHECK(!badDoc(R"([])"));
+
+    // Defaults: every model touchable with a generic line, no seats/pay targets.
+    const InteractionMap def = InteractionMap::defaultsForScene(scene);
+    CHECK(def.touchables().size() == 7);
+    CHECK(def.seats().empty() && def.payTargets().empty());
+}
+
+TEST(player_world_sit_and_stand)
+{
+    using namespace wv;
+    const fs::path lib = makeTempDir("sit_lib");
+    SceneRuntime scene;
+    std::string err;
+    CHECK(scene.loadPack((kRepoRoot / "demo" / "coastal-demo.inrealm").string(), lib.string(), err, nullptr));
+    PlayerWorld world;
+    CHECK(world.init(scene, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN(), 0.0f, err));
+    const float seat_x = 2.2f, seat_y = 0.9f;
+    float seat_z = 0.0f;
+    for (const auto& m : scene.models()) {
+        if (m.id == "bench") seat_z = m.world_center[2] + 0.6f;
+    }
+    CHECK(seat_z > 0.0f);
+    const float seat_yaw = -158.0f * 3.14159265f / 180.0f;
+
+    // Sit: seated eye height, not on ground, not flying.
+    CHECK(world.sitAt(seat_x, seat_y, seat_z, seat_yaw, 0.85f, "bench_seat", err));
+    CHECK(world.state().sitting);
+    CHECK(world.state().seat_id == "bench_seat");
+    CHECK_NEAR(world.state().x, seat_x, 1e-5);
+    CHECK_NEAR(world.state().z, seat_z, 1e-5);
+    CHECK_NEAR(world.eyeHeight(), 0.85f, 1e-5);
+    CHECK(!world.state().on_ground && !world.state().flying);
+
+    // Seated: looking works, movement / jump / fly are ignored, position is stable.
+    PlayerInput look;
+    look.look_dyaw = 0.3f;
+    look.move_forward = 0.0f;
+    world.queueInput(look);
+    world.step(1.0f / 30.0f);
+    CHECK(world.state().sitting);
+    CHECK_NEAR(world.state().yaw, seat_yaw + 0.3f, 1e-4);
+    CHECK_NEAR(world.state().x, seat_x, 1e-5);
+
+    // Flying cannot be toggled while seated.
+    PlayerInput fly;
+    fly.toggle_fly = true;
+    fly.vertical = 1.0f;
+    world.queueInput(fly);
+    for (int i = 0; i < 10; ++i) world.step(1.0f / 30.0f);
+    CHECK(world.state().sitting && !world.state().flying);
+    CHECK_NEAR(world.state().z, seat_z, 1e-5);
+
+    // A movement intent stands the player up on solid ground at standing eye height.
+    PlayerInput move;
+    move.move_forward = 1.0f;
+    world.queueInput(move);
+    world.step(1.0f / 30.0f);
+    CHECK(!world.state().sitting);
+    CHECK(world.state().seat_id.empty());
+    CHECK_NEAR(world.eyeHeight(), PlayerWorld::kEyeHeight, 1e-5);
+    CHECK(world.state().on_ground);
+    CHECK_NEAR(world.state().z, scene.groundZAt(world.state().x, world.state().y), 1e-4);
+    // Standing spot is just behind the seat and still inside the layer policy.
+    CHECK(scene.pointVisible(world.state().x, world.state().y, world.state().z));
+
+    // Then the next input resumes normal walking.
+    const float x0 = world.state().x;
+    const float y0 = world.state().y;
+    PlayerInput walk;
+    walk.move_forward = 1.0f;
+    world.queueInput(walk);
+    for (int i = 0; i < 15; ++i) world.step(1.0f / 30.0f);
+    CHECK(std::hypot(world.state().x - x0, world.state().y - y0) > 1.0f);
+
+    // Explicit stand: second call is a no-op returning false.
+    CHECK(world.sitAt(seat_x, seat_y, seat_z, seat_yaw, 0.85f, "bench_seat", err));
+    CHECK(world.standUp());
+    CHECK(!world.state().sitting);
+    CHECK(!world.standUp());
+
+    // Jump while seated also stands the player up (and does not launch a jump).
+    CHECK(world.sitAt(seat_x, seat_y, seat_z, seat_yaw, 0.85f, "bench_seat", err));
+    PlayerInput jump;
+    jump.jump = true;
+    world.queueInput(jump);
+    world.step(1.0f / 30.0f);
+    CHECK(!world.state().sitting);
+    CHECK(world.state().on_ground);
+    CHECK_NEAR(world.state().z, scene.groundZAt(world.state().x, world.state().y), 1e-4);
+
+    // A seat outside the unified layer policy is refused (fail-closed).
+    CHECK(!world.sitAt(900.0f, 0.0f, 20.0f, 0.0f, 0.85f, "bad", err));
+    CHECK(!world.state().sitting);
+    CHECK(!world.sitAt(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f, 0.85f, "bad", err));
+
+    // Footprint pack: a seat target outside the footprint polygon is refused too.
+    const fs::path fpdir = makeTempDir("sit_footprint");
+    const fs::path fppack = writeFootprintPack(fpdir);
+    SceneRuntime fpscene;
+    CHECK(fpscene.loadPack(fppack.string(), (fpdir / "lib").string(), err, nullptr));
+    PlayerWorld fpworld;
+    CHECK(fpworld.init(fpscene, 10.0f, 10.0f, 0.0f, err));
+    CHECK(!fpworld.sitAt(25.0f, 10.0f, 0.0f, 0.0f, 0.85f, "outside", err));
+    CHECK(fpworld.sitAt(10.0f, 10.0f, 0.0f, 0.0f, 0.85f, "inside", err));
+    CHECK(fpworld.standUp());
 }
 
 int main()

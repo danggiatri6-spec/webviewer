@@ -12,7 +12,9 @@
 #include <filesystem>
 #include <fcntl.h>
 #include <fstream>
+#include <iterator>
 #include <netinet/in.h>
+#include <random>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -83,6 +85,111 @@ std::string urlDecode(const std::string& s)
         }
     }
     return out;
+}
+
+std::string queryParam(const std::string& query, const std::string& key)
+{
+    size_t pos = 0;
+    while (pos < query.size()) {
+        size_t amp = query.find('&', pos);
+        if (amp == std::string::npos) amp = query.size();
+        const size_t eq = query.find('=', pos);
+        if (eq != std::string::npos && eq < amp) {
+            if (urlDecode(query.substr(pos, eq - pos)) == key) return urlDecode(query.substr(eq + 1, amp - eq - 1));
+        }
+        pos = amp + 1;
+    }
+    return std::string();
+}
+
+// Strip control characters and enforce a UTF-8 code-point boundary budget.
+std::string sanitizeChatText(const std::string& in, size_t max_bytes)
+{
+    std::string out;
+    out.reserve(std::min(in.size(), max_bytes));
+    size_t i = 0;
+    while (i < in.size()) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        if (c < 0x80) {
+            if (c < 0x20 || c == 0x7F) {
+                if (out.size() + 1 <= max_bytes) out.push_back(' ');
+                ++i;
+                continue;
+            }
+            if (out.size() + 1 > max_bytes) break;
+            out.push_back(static_cast<char>(c));
+            ++i;
+            continue;
+        }
+        size_t len = 0;
+        uint32_t cp = 0;
+        if ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1F; }
+        else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0F; }
+        else if ((c & 0xF8) == 0xF0) { len = 4; cp = c & 0x07; }
+        if (len == 0 || i + len > in.size()) { ++i; continue; } // invalid lead/truncated sequence
+        bool ok = true;
+        for (size_t k = 1; k < len; ++k) {
+            const unsigned char cc = static_cast<unsigned char>(in[i + k]);
+            if ((cc & 0xC0) != 0x80) { ok = false; break; }
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (!ok) { ++i; continue; }
+        // Reject overlong encodings, surrogates and out-of-range code points.
+        if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+            (cp >= 0xD800 && cp <= 0xDFFF)) {
+            ++i;
+            continue;
+        }
+        if (out.size() + len > max_bytes) break;
+        out.append(in, i, len);
+        i += len;
+    }
+    return out;
+}
+
+float distanceToBox(const float p[3], const float mn[3], const float mx[3])
+{
+    float d2 = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        const float v = p[i] < mn[i] ? mn[i] - p[i] : (p[i] > mx[i] ? p[i] - mx[i] : 0.0f);
+        d2 += v * v;
+    }
+    return std::sqrt(d2);
+}
+
+// Slab test; returns nearest entry distance >= 0 within [0, maxT].
+bool rayBox(const float o[3], const float d[3], const float mn[3], const float mx[3], float maxT, float& tHit)
+{
+    float tmin = 0.0f;
+    float tmax = maxT;
+    for (int i = 0; i < 3; ++i) {
+        if (std::fabs(d[i]) < 1e-8f) {
+            if (o[i] < mn[i] || o[i] > mx[i]) return false;
+        } else {
+            float t1 = (mn[i] - o[i]) / d[i];
+            float t2 = (mx[i] - o[i]) / d[i];
+            if (t1 > t2) std::swap(t1, t2);
+            tmin = std::max(tmin, t1);
+            tmax = std::min(tmax, t2);
+            if (tmin > tmax) return false;
+        }
+    }
+    tHit = tmin;
+    return true;
+}
+
+std::string generateToken()
+{
+    std::random_device rd;
+    static const char* hex = "0123456789abcdef";
+    std::string out;
+    for (int i = 0; i < 32; ++i) out.push_back(hex[rd() & 0xF]);
+    return out;
+}
+
+bool isLoopbackBind(const std::string& addr)
+{
+    return addr == "127.0.0.1" || addr == "localhost" || addr == "::1" || addr.rfind("127.", 0) == 0;
 }
 
 const char* statusText(int status)
@@ -174,6 +281,53 @@ bool Host::start(const HostOptions& options, std::string& out_error)
     if (!scene_.loadPack(options_.pack_path, options_.library_root, out_error, &replaced)) {
         out_error = "failed to load scene pack: " + out_error;
         return false;
+    }
+
+    // Player-mode interaction map: explicit --interactions, or an auto-discovered
+    // sidecar next to the pack file, or generic defaults (every model touchable).
+    {
+        std::string ipath = options_.interactions_path;
+        const bool explicit_path = !ipath.empty();
+        if (!explicit_path) {
+            const fs::path pp(options_.pack_path);
+            ipath = (pp.parent_path() / (pp.stem().string() + ".interactions.json")).string();
+        }
+        std::error_code iec;
+        if (fs::is_regular_file(ipath, iec)) {
+            std::ifstream in(ipath, std::ios::binary);
+            if (!in) {
+                out_error = "cannot open interactions file: " + ipath;
+                return false;
+            }
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            json::Value doc;
+            std::string perr;
+            if (text.size() > 1024 * 1024 || !json::parse(text, doc, perr)) {
+                out_error = "interactions file is not valid JSON: " + ipath + " (" + perr + ")";
+                return false;
+            }
+            if (!interactions_.loadFromJson(doc, scene_, out_error)) {
+                out_error = "interactions file " + ipath + ": " + out_error;
+                return false;
+            }
+        } else if (explicit_path) {
+            out_error = "interactions file not found: " + ipath;
+            return false;
+        } else {
+            interactions_ = InteractionMap::defaultsForScene(scene_);
+        }
+    }
+    wallet_balance_ = interactions_.startingBalance();
+    pay_receipt_seq_ = 0;
+    last_chat_ms_ = -1e9;
+    chat_log_.clear();
+
+    // Non-loopback binds (PC streaming to a phone on the LAN) always require a token.
+    if (!isLoopbackBind(options_.bind_address)) {
+        if (options_.auth_token.empty()) {
+            options_.auth_token = generateToken();
+            options_.generated_token = true;
+        }
     }
 
     std::error_code ec;
@@ -322,6 +476,15 @@ void Host::handleAcceptedConnection(int fd)
             close(fd);
             return;
         }
+        {
+            const auto th = req.headers.find("x-webviewer-token");
+            const std::string hdr = th != req.headers.end() ? th->second : std::string();
+            if (!tokenAuthorized(hdr, req.query)) {
+                sendHttpResponse(fd, jsonResponse(401, "{\"error\":\"unauthorized\"}"));
+                close(fd);
+                return;
+            }
+        }
         const auto it = req.headers.find("sec-websocket-key");
         const auto vit = req.headers.find("sec-websocket-version");
         if (it == req.headers.end() || it->second.empty() || vit == req.headers.end() || vit->second != "13") {
@@ -423,10 +586,28 @@ Host::HttpResponse Host::jsonResponse(int status, const std::string& body)
     return r;
 }
 
+bool Host::tokenAuthorized(const std::string& header_token, const std::string& query) const
+{
+    if (options_.auth_token.empty()) return true;
+    std::string supplied = header_token;
+    if (supplied.empty()) supplied = queryParam(query, "token");
+    if (supplied.size() != options_.auth_token.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < supplied.size(); ++i) {
+        diff |= static_cast<unsigned char>(supplied[i] ^ options_.auth_token[i]);
+    }
+    return diff == 0;
+}
+
 Host::HttpResponse Host::routeHttp(const HttpRequest& req)
 {
     if (req.method != "GET" && req.method != "HEAD") {
         return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only\"}");
+    }
+    if (startsWith(req.path, "/api/") || startsWith(req.path, "/assets/")) {
+        const auto th = req.headers.find("x-webviewer-token");
+        const std::string hdr = th != req.headers.end() ? th->second : std::string();
+        if (!tokenAuthorized(hdr, req.query)) return jsonResponse(401, "{\"error\":\"unauthorized\"}");
     }
     if (req.path == "/favicon.ico") {
         HttpResponse r;
@@ -443,6 +624,11 @@ Host::HttpResponse Host::routeHttp(const HttpRequest& req)
         out["mode"] = json::Value::stringValue("local");
         out["playerMode"] = json::Value::stringValue("player");
         out["readOnly"] = json::Value::booleanValue(true);
+        out["player"] = json::Value::objectValue();
+        out["player"]["name"] = json::Value::stringValue(interactions_.playerName());
+        json::Value features = json::Value::arrayValue();
+        for (const char* f : {"walk", "chat", "touch", "sit", "pay"}) features.push(json::Value::stringValue(f));
+        out["features"] = std::move(features);
         json::Value scene = json::Value::objectValue();
         scene["id"] = json::Value::stringValue(scene_.sceneId());
         scene["title"] = json::Value::stringValue(scene_.title());
@@ -451,7 +637,11 @@ Host::HttpResponse Host::routeHttp(const HttpRequest& req)
         return jsonResponse(200, out.dump());
     }
     if (req.path == "/api/scene") {
-        return jsonResponse(200, scene_.toApiJson().dump());
+        json::Value api = scene_.toApiJson();
+        json::Value inter = interactions_.toApiJson();
+        inter["wallet"]["balance"] = json::Value::numberValue(wallet_balance_);
+        api["interactions"] = std::move(inter);
+        return jsonResponse(200, api.dump());
     }
     if (startsWith(req.path, "/assets/")) {
         const std::string rel = req.path.substr(std::strlen("/assets/"));
@@ -624,6 +814,12 @@ json::Value Host::buildHelloOk() const
         out["session"] = std::move(session);
     }
     {
+        Value player = Value::objectValue();
+        player["name"] = Value::stringValue(interactions_.playerName());
+        out["player"] = std::move(player);
+        out["wallet"] = buildWalletJson();
+    }
+    {
         Value scene = Value::objectValue();
         scene["id"] = Value::stringValue(scene_.sceneId());
         scene["title"] = Value::stringValue(scene_.title());
@@ -696,6 +892,8 @@ json::Value Host::buildState() const
     out["pitch"] = Value::numberValue(st.pitch);
     out["onGround"] = Value::booleanValue(st.on_ground);
     out["flying"] = Value::booleanValue(st.flying);
+    out["sitting"] = Value::booleanValue(st.sitting);
+    out["seatId"] = Value::stringValue(st.seat_id);
     out["eyeHeight"] = Value::numberValue(world_.eyeHeight());
     out["groundZ"] = Value::numberValue(world_.groundZAt(st.x, st.y));
     return out;
@@ -857,6 +1055,25 @@ void Host::handleClientMessage(WsClient& client, const std::string& text)
         client.handshaken = true;
         sendJson(client, buildHelloOk());
         sendJson(client, buildState());
+        {
+            using json::Value;
+            Value log = Value::objectValue();
+            log["type"] = Value::stringValue("chat_log");
+            Value msgs = Value::arrayValue();
+            for (const auto& e : chat_log_) {
+                Value m = Value::objectValue();
+                m["type"] = Value::stringValue("chat");
+                m["channel"] = Value::stringValue("local");
+                m["from"] = Value::stringValue(e.from_object ? "object" : "player");
+                if (e.from_object) m["entity"] = Value::stringValue(e.entity);
+                m["name"] = Value::stringValue(e.name);
+                m["text"] = Value::stringValue(e.text);
+                m["timeMs"] = Value::numberValue(e.time_ms);
+                msgs.push(std::move(m));
+            }
+            log["messages"] = std::move(msgs);
+            sendJson(client, log);
+        }
         return;
     }
     if (type == "ping") {
@@ -905,10 +1122,311 @@ void Host::handleClientMessage(WsClient& client, const std::string& text)
         world_.queueInput(in);
         return;
     }
+    if (type == "chat") {
+        handleChat(client, msg);
+        return;
+    }
+    if (type == "touch") {
+        handleTouch(client, msg);
+        return;
+    }
+    if (type == "sit") {
+        handleSit(client, msg);
+        return;
+    }
+    if (type == "stand") {
+        handleStand(client);
+        return;
+    }
+    if (type == "pay") {
+        handlePay(client, msg);
+        return;
+    }
     // Player mode is read-only: every other message type (edit/create/delete/
     // publish/...) is rejected. There is no Creator path in the webviewer.
     sendJson(client, buildError("read_only",
                                 "Player mode is read-only: message type '" + type + "' is not permitted"));
+}
+
+json::Value Host::buildWalletJson() const
+{
+    using json::Value;
+    Value w = Value::objectValue();
+    w["currency"] = Value::stringValue(interactions_.currency());
+    w["balance"] = Value::numberValue(wallet_balance_);
+    return w;
+}
+
+void Host::broadcastJson(const json::Value& value)
+{
+    const std::string payload = value.dump();
+    for (auto& c : clients_) {
+        if (c.fd < 0 || !c.handshaken) continue;
+        const std::string frame = ws::encodeFrame(ws::kOpText, payload);
+        if (!sendAll(c.fd, frame.data(), frame.size())) {
+            close(c.fd);
+            c.fd = -1;
+        }
+    }
+}
+
+void Host::broadcastChat(bool from_object, const std::string& entity, const std::string& name, const std::string& text)
+{
+    ChatEntry e;
+    e.time_ms = server_time_ms_;
+    e.from_object = from_object;
+    e.entity = entity;
+    e.name = name;
+    e.text = text;
+    chat_log_.push_back(e);
+    if (chat_log_.size() > 60) chat_log_.erase(chat_log_.begin(), chat_log_.begin() + (chat_log_.size() - 60));
+
+    json::Value m = json::Value::objectValue();
+    m["type"] = json::Value::stringValue("chat");
+    m["channel"] = json::Value::stringValue("local");
+    m["from"] = json::Value::stringValue(from_object ? "object" : "player");
+    if (from_object) m["entity"] = json::Value::stringValue(entity);
+    m["name"] = json::Value::stringValue(name);
+    m["text"] = json::Value::stringValue(text);
+    m["timeMs"] = json::Value::numberValue(e.time_ms);
+    broadcastJson(m);
+}
+
+void Host::handleChat(WsClient& client, const json::Value& msg)
+{
+    const json::Value* tv = msg.find("text");
+    if (!tv || !tv->isString()) {
+        sendJson(client, buildError("bad_chat", "chat.text must be a string"));
+        return;
+    }
+    std::string text = sanitizeChatText(tv->string, 240);
+    text = trim(text);
+    if (text.empty()) {
+        sendJson(client, buildError("bad_chat", "chat text is empty"));
+        return;
+    }
+    if (server_time_ms_ - last_chat_ms_ < 250.0) {
+        sendJson(client, buildError("chat_too_fast", "please wait a moment between messages"));
+        return;
+    }
+    last_chat_ms_ = server_time_ms_;
+    broadcastChat(false, std::string(), interactions_.playerName(), text);
+}
+
+void Host::handleTouch(WsClient& client, const json::Value& msg)
+{
+    using json::Value;
+    const PlayerState& st = world_.state();
+    const float eye[3] = {st.x, st.y, st.z + world_.eyeHeight()};
+
+    auto deliver = [&](const TouchSpec& t, float dist) {
+        Value r = Value::objectValue();
+        r["type"] = Value::stringValue("touch_result");
+        r["ok"] = Value::booleanValue(true);
+        r["action"] = Value::stringValue("touch");
+        r["entity"] = Value::stringValue(t.entity);
+        r["label"] = Value::stringValue(t.label);
+        r["say"] = Value::stringValue(t.say);
+        r["distance"] = Value::numberValue(dist);
+        sendJson(client, r);
+        if (!t.say.empty()) broadcastChat(true, t.entity, t.label, t.say);
+    };
+    auto fail = [&](const std::string& reason, const std::string& entity, const std::string& label, float dist) {
+        Value r = Value::objectValue();
+        r["type"] = Value::stringValue("touch_result");
+        r["ok"] = Value::booleanValue(false);
+        r["action"] = Value::stringValue("touch");
+        r["reason"] = Value::stringValue(reason);
+        if (!entity.empty()) r["entity"] = Value::stringValue(entity);
+        if (!label.empty()) r["label"] = Value::stringValue(label);
+        r["distance"] = Value::numberValue(dist);
+        sendJson(client, r);
+    };
+
+    if (const json::Value* ev = msg.find("entity")) {
+        if (!ev->isString()) {
+            sendJson(client, buildError("bad_input", "touch.entity must be a string"));
+            return;
+        }
+        if (ev->string.empty()) {
+            // "entity": "" behaves like no entity: ray cast only.
+        } else {
+            const TouchSpec* t = interactions_.findTouch(ev->string);
+            if (!t) {
+                fail("not_touchable", ev->string, std::string(), 0.0f);
+                return;
+            }
+            float dist = 0.0f;
+            if (t->has_bounds) {
+                dist = distanceToBox(eye, t->bounds_min, t->bounds_max);
+            } else {
+                dist = std::sqrt((eye[0] - t->center[0]) * (eye[0] - t->center[0]) +
+                                 (eye[1] - t->center[1]) * (eye[1] - t->center[1]) +
+                                 (eye[2] - t->center[2]) * (eye[2] - t->center[2]));
+            }
+            if (dist > t->distance) {
+                fail("out_of_reach", t->entity, t->label, dist);
+                return;
+            }
+            deliver(*t, dist);
+            return;
+        }
+    }
+
+    // No entity given: cast a ray from the player's eye along the view direction
+    // and pick the nearest touchable model inside its touch distance.
+    const float cp = std::cos(st.pitch);
+    const float dir[3] = {cp * std::cos(st.yaw), cp * std::sin(st.yaw), std::sin(st.pitch)};
+    const TouchSpec* best = nullptr;
+    float best_t = 1e30f;
+    for (const auto& t : interactions_.touchables()) {
+        if (!t.has_bounds) continue;
+        float th = 0.0f;
+        if (rayBox(eye, dir, t.bounds_min, t.bounds_max, t.distance, th) && th < best_t) {
+            best = &t;
+            best_t = th;
+        }
+    }
+    if (!best) {
+        fail("nothing_in_reach", std::string(), std::string(), 0.0f);
+        return;
+    }
+    deliver(*best, best_t);
+}
+
+void Host::handleSit(WsClient& client, const json::Value& msg)
+{
+    using json::Value;
+    const PlayerState& st = world_.state();
+    const SeatSpec* seat = nullptr;
+    if (const json::Value* sv = msg.find("seat")) {
+        if (!sv->isString()) {
+            sendJson(client, buildError("bad_input", "sit.seat must be a string"));
+            return;
+        }
+        if (!sv->string.empty()) {
+            seat = interactions_.findSeat(sv->string);
+            if (!seat) {
+                sendJson(client, buildError("unknown_seat", "no such seat: " + sv->string));
+                return;
+            }
+            const float dist = std::hypot(seat->pos[0] - st.x, seat->pos[1] - st.y);
+            if (dist > seat->range && st.seat_id != seat->seat_id) {
+                sendJson(client, buildError("seat_out_of_range", "too far from seat"));
+                return;
+            }
+        }
+    }
+    if (!seat) {
+        // Nearest seat whose horizontal reach contains the player (measured from
+        // the current position; a seated player measures from their seat).
+        float best = 1e30f;
+        for (const auto& s : interactions_.seats()) {
+            if (st.sitting && st.seat_id == s.seat_id) {
+                seat = &s;
+                break;
+            }
+            const float dist = std::hypot(s.pos[0] - st.x, s.pos[1] - st.y);
+            if (dist <= s.range && dist < best) {
+                best = dist;
+                seat = &s;
+            }
+        }
+        if (!seat) {
+            sendJson(client, buildError("no_seat_in_range", "no seat within range"));
+            return;
+        }
+    }
+    std::string err;
+    if (!world_.sitAt(seat->pos[0], seat->pos[1], seat->pos[2], seat->yaw, seat->eye_height, seat->seat_id, err)) {
+        sendJson(client, buildError("sit_failed", err));
+        return;
+    }
+    Value r = Value::objectValue();
+    r["type"] = Value::stringValue("sit_result");
+    r["ok"] = Value::booleanValue(true);
+    r["seatId"] = Value::stringValue(seat->seat_id);
+    r["entity"] = Value::stringValue(seat->entity);
+    r["label"] = Value::stringValue(seat->label);
+    broadcastJson(r);
+    sendJson(client, buildState());
+}
+
+void Host::handleStand(WsClient& client)
+{
+    using json::Value;
+    const bool was_sitting = world_.standUp();
+    Value r = Value::objectValue();
+    r["type"] = Value::stringValue("stand_result");
+    r["ok"] = Value::booleanValue(was_sitting);
+    if (!was_sitting) r["reason"] = Value::stringValue("not_sitting");
+    sendJson(client, r);
+    sendJson(client, buildState());
+}
+
+void Host::handlePay(WsClient& client, const json::Value& msg)
+{
+    using json::Value;
+    auto fail = [&](const std::string& reason, const std::string& message) {
+        Value r = Value::objectValue();
+        r["type"] = Value::stringValue("pay_result");
+        r["ok"] = Value::booleanValue(false);
+        r["reason"] = Value::stringValue(reason);
+        r["message"] = Value::stringValue(message);
+        r["currency"] = Value::stringValue(interactions_.currency());
+        r["balance"] = Value::numberValue(wallet_balance_);
+        sendJson(client, r);
+    };
+    const json::Value* ev = msg.find("entity");
+    if (!ev || !ev->isString() || ev->string.empty()) {
+        fail("not_payable", "pay.entity is required");
+        return;
+    }
+    const PayTargetSpec* target = interactions_.findPayTarget(ev->string);
+    if (!target) {
+        fail("not_payable", "this object does not accept payments");
+        return;
+    }
+    const json::Value* av = msg.find("amount");
+    if (!av || !av->isNumber() || !std::isfinite(av->number) || av->number < 1 ||
+        av->number > static_cast<double>(target->max_amount) || std::floor(av->number) != av->number) {
+        fail("bad_amount", "amount must be a whole number between 1 and " + std::to_string(target->max_amount));
+        return;
+    }
+    const int amount = static_cast<int>(av->number);
+    if (amount > wallet_balance_) {
+        fail("insufficient_funds", "not enough " + interactions_.currency());
+        return;
+    }
+    wallet_balance_ -= amount;
+    ++pay_receipt_seq_;
+    char rid[48];
+    std::snprintf(rid, sizeof(rid), "rcpt_%06llu", static_cast<unsigned long long>(pay_receipt_seq_));
+
+    Value r = Value::objectValue();
+    r["type"] = Value::stringValue("pay_result");
+    r["ok"] = Value::booleanValue(true);
+    r["receiptId"] = Value::stringValue(rid);
+    r["entity"] = Value::stringValue(target->entity);
+    r["label"] = Value::stringValue(target->label);
+    r["amount"] = Value::numberValue(amount);
+    r["currency"] = Value::stringValue(interactions_.currency());
+    r["balance"] = Value::numberValue(wallet_balance_);
+    r["timeMs"] = Value::numberValue(server_time_ms_);
+    broadcastJson(r);
+
+    Value w = buildWalletJson();
+    w["type"] = Value::stringValue("wallet");
+    broadcastJson(w);
+
+    // Object thank-you line in local chat (%amount replaced by the paid amount).
+    std::string thanks = target->thank;
+    const std::string token = "%amount";
+    const std::string amount_str = std::to_string(amount);
+    for (size_t pos = thanks.find(token); pos != std::string::npos; pos = thanks.find(token, pos + amount_str.size())) {
+        thanks.replace(pos, token.size(), amount_str);
+    }
+    if (!thanks.empty()) broadcastChat(true, target->entity, target->label, thanks);
 }
 
 } // namespace wv

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -39,6 +40,89 @@ float readNumber(const json::Value& obj, const char* key, float fallback)
     const double d = v->number;
     if (!std::isfinite(d) || d < -1e30 || d > 1e30) return fallback;
     return static_cast<float>(d);
+}
+
+// Parse a GLB (binary glTF 2.0) JSON chunk and union the POSITION accessor
+// min/max of every mesh primitive. Node transforms inside the GLB are ignored
+// (the packs used by the webviewer place geometry directly in mesh space).
+bool glbLocalBounds(const std::vector<uint8_t>& bytes, float out_min[3], float out_max[3])
+{
+    if (bytes.size() < 20 || std::memcmp(bytes.data(), "glTF", 4) != 0) return false;
+    auto le32 = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) | (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) | (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    if (le32(4) != 2) return false;
+    const uint32_t chunk_len = le32(12);
+    const uint32_t chunk_type = le32(16);
+    if (chunk_type != 0x4E4F534Au || 20ull + chunk_len > bytes.size()) return false;
+    const std::string js(reinterpret_cast<const char*>(bytes.data() + 20), chunk_len);
+    json::Value doc;
+    std::string err;
+    if (!json::parse(js, doc, err) || !doc.isObject()) return false;
+    const json::Value* accessors = doc.find("accessors");
+    const json::Value* meshes = doc.find("meshes");
+    if (!accessors || !accessors->isArray() || !meshes || !meshes->isArray()) return false;
+    bool any = false;
+    float mn[3] = {1e30f, 1e30f, 1e30f};
+    float mx[3] = {-1e30f, -1e30f, -1e30f};
+    for (const auto& mesh : meshes->array) {
+        const json::Value* prims = mesh.find("primitives");
+        if (!prims || !prims->isArray()) continue;
+        for (const auto& prim : prims->array) {
+            const json::Value* attrs = prim.find("attributes");
+            if (!attrs || !attrs->isObject()) continue;
+            const json::Value* pos = attrs->find("POSITION");
+            if (!pos || !pos->isNumber()) continue;
+            const double idx_d = pos->number;
+            if (!(idx_d >= 0) || idx_d >= static_cast<double>(accessors->array.size())) continue;
+            const json::Value& acc = accessors->array[static_cast<size_t>(idx_d)];
+            const json::Value* amin = acc.find("min");
+            const json::Value* amax = acc.find("max");
+            if (!amin || !amax || !amin->isArray() || !amax->isArray() || amin->array.size() < 3 ||
+                amax->array.size() < 3) {
+                continue;
+            }
+            bool ok = true;
+            float lo[3], hi[3];
+            for (int k = 0; k < 3; ++k) {
+                if (!amin->array[k].isNumber() || !amax->array[k].isNumber()) {
+                    ok = false;
+                    break;
+                }
+                lo[k] = static_cast<float>(amin->array[k].number);
+                hi[k] = static_cast<float>(amax->array[k].number);
+                if (!std::isfinite(lo[k]) || !std::isfinite(hi[k])) ok = false;
+            }
+            if (!ok) continue;
+            for (int k = 0; k < 3; ++k) {
+                mn[k] = std::min(mn[k], lo[k]);
+                mx[k] = std::max(mx[k], hi[k]);
+            }
+            any = true;
+        }
+    }
+    if (!any) return false;
+    for (int k = 0; k < 3; ++k) {
+        out_min[k] = mn[k];
+        out_max[k] = mx[k];
+    }
+    return true;
+}
+
+// Rotate v by the unit quaternion q (x, y, z, w): v' = v + 2*w*(q x v) + 2*(q x (q x v)).
+void rotateByQuat(const float q[4], const float v[3], float out[3])
+{
+    const float qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+    const float cx = qy * v[2] - qz * v[1];
+    const float cy = qz * v[0] - qx * v[2];
+    const float cz = qx * v[1] - qy * v[0];
+    const float ccx = qy * cz - qz * cy;
+    const float ccy = qz * cx - qx * cz;
+    const float ccz = qx * cy - qy * cx;
+    out[0] = v[0] + 2.0f * (qw * cx + ccx);
+    out[1] = v[1] + 2.0f * (qw * cy + ccy);
+    out[2] = v[2] + 2.0f * (qw * cz + ccz);
 }
 
 bool readFileBytes(const std::string& path, size_t max_bytes, std::vector<uint8_t>& out, std::string& out_error)
@@ -287,6 +371,47 @@ bool SceneRuntime::loadFromEntry(const local_pack::LocalSceneEntry& entry, std::
         spec.position[1] = 0.0f;
         spec.position[2] = 0.0f;
         models_.push_back(std::move(spec));
+    }
+
+    // Resolve model bounds (world space) for touch/pay picking and the JS fallback host.
+    for (auto& m : models_) {
+        m.world_center[0] = anchor_[0] + m.position[0];
+        m.world_center[1] = anchor_[1] + m.position[1];
+        m.world_center[2] = anchor_[2] + m.position[2];
+        std::vector<uint8_t> asset_bytes;
+        std::string aerr;
+        const hybridworld::inrealm::local_pack::LocalSceneAsset* asset = nullptr;
+        for (const auto& a : assets_) {
+            if (a.path == m.asset) {
+                asset = &a;
+                break;
+            }
+        }
+        if (!asset) continue;
+        if (!readFileBytes((fs::path(install_dir_) / m.asset).string(), 64ull * 1024 * 1024, asset_bytes, aerr)) {
+            continue;
+        }
+        float lmin[3], lmax[3];
+        if (!glbLocalBounds(asset_bytes, lmin, lmax)) continue;
+        float wmin[3] = {1e30f, 1e30f, 1e30f};
+        float wmax[3] = {-1e30f, -1e30f, -1e30f};
+        for (int c = 0; c < 8; ++c) {
+            const float local[3] = {((c & 1) ? lmax[0] : lmin[0]) * m.scale[0],
+                                    ((c & 2) ? lmax[1] : lmin[1]) * m.scale[1],
+                                    ((c & 4) ? lmax[2] : lmin[2]) * m.scale[2]};
+            float rot[3];
+            rotateByQuat(m.rotation, local, rot);
+            for (int k = 0; k < 3; ++k) {
+                const float w = m.world_center[k] + rot[k];
+                wmin[k] = std::min(wmin[k], w);
+                wmax[k] = std::max(wmax[k], w);
+            }
+        }
+        m.has_bounds = true;
+        for (int k = 0; k < 3; ++k) {
+            m.bounds_min[k] = wmin[k];
+            m.bounds_max[k] = wmax[k];
+        }
     }
 
     // World bounds: terrain rectangle > footprint polygon bounds > anchor +/- layer radius.
@@ -546,6 +671,21 @@ json::Value SceneRuntime::toApiJson() const
             Value scl = Value::arrayValue();
             for (int i = 0; i < 3; ++i) scl.push(Value::numberValue(m.scale[i]));
             mv["scale"] = std::move(scl);
+            Value wc = Value::arrayValue();
+            for (int i = 0; i < 3; ++i) wc.push(Value::numberValue(m.world_center[i]));
+            mv["worldCenter"] = std::move(wc);
+            if (m.has_bounds) {
+                Value b = Value::objectValue();
+                Value bmin = Value::arrayValue();
+                Value bmax = Value::arrayValue();
+                for (int i = 0; i < 3; ++i) {
+                    bmin.push(Value::numberValue(m.bounds_min[i]));
+                    bmax.push(Value::numberValue(m.bounds_max[i]));
+                }
+                b["min"] = std::move(bmin);
+                b["max"] = std::move(bmax);
+                mv["bounds"] = std::move(b);
+            }
             models.push(std::move(mv));
         }
         root["models"] = std::move(models);
