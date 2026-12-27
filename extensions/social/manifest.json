@@ -2,10 +2,10 @@
   "manifestVersion": 1,
   "id": "social",
   "name": "好友与 IM 名录",
-  "version": "0.1.0",
-  "description": "好友在线状态、群组与 IM 会话摘要（对应 llimview / llinstantmessage / llfloaterfriends）。",
-  "slModules": ["llimview", "llinstantmessage", "llfloaterfriends"],
-  "permissions": ["social.friends.read"],
+  "version": "0.2.0",
+  "description": "好友在线状态与关系权限、群组、IM 会话摘要（对应 llimview / llinstantmessage / llfloaterfriends）。",
+  "slModules": ["llimview", "llinstantmessage", "llfloaterfriends", "llrelationship"],
+  "permissions": ["social.friends.read", "social.ims.read"],
   "entry": "main.py",
   "autostart": true
 }
