@@ -15,6 +15,8 @@ Two interchangeable run modes drive the **same** front-end, HUD and protocol (`w
 1. **PC host / streaming mode** — `webviewer-host` (C++) is authoritative; bind loopback for desktop or `0.0.0.0` to stream to a phone on the same network (auto access token).
 2. **Standalone lightweight web mode** — no C++ process: any static file server serving `web/` works; the page falls back to `web/scenes/coastal/scene.json` and `LocalHost.js`. Its rules are not re-written in JS: `web/wasm/wvcore.wasm` is the **same C++ core** (`SceneRuntime` + `PlayerWorld` + `InteractionMap`) compiled with Emscripten, loaded in the browser (badge: `本地 Web · WASM 核心`). If WASM is unavailable it degrades to the pure-JS fallback (`本地 Web · JS 回退`).
 
+On top of the locked **core modules** (scene/world/render/input/net/ui/wallet embedded in the host), the host runs an **Edge-extension-style module manager** for optional SL modules (`extensions/<id>/manifest.json` + own process group): toggle on = spawn and health-check, toggle off = SIGTERM/SIGKILL the whole process group. See `docs/module-extensions.md` and the `扩展 n/m` panel (`G` while playing).
+
 ```
 ┌────────────────────── C++ host process (webviewer-host) ──────────────────────┐
 │ SceneRuntime         InteractionMap          PlayerWorld        Host          │
@@ -43,7 +45,8 @@ cmake --build build
 # Desktop (loopback, no token)
 ./build/native/webviewer-host --pack demo/coastal-demo.inrealm --web-root web \
     --library /tmp/wv-library --port 8040
-# → open http://127.0.0.1:8040/
+# → open http://127.0.0.1:8040/   (extensions/ next to web/ is auto-discovered; --no-extensions to skip)
+# → in-game: click 扩展 (or press G) to toggle optional SL modules on/off
 
 # PC → phone streaming on the LAN (auto-generates an access token, prints the URL)
 ./build/native/webviewer-host --pack demo/coastal-demo.inrealm --web-root web \
@@ -73,7 +76,7 @@ The bundle directory holds `scene.json` (REST snapshot + height grid for the JS 
 
 ### Controls (Player Mode)
 
-- Desktop: `W A S D` walk, `Shift` run, `Space` jump, mouse look (click canvas to lock pointer), `E` / left click touch, `X` sit/stand, `P` pay, `Enter` chat, `Esc` close chat/pay. `F` debug fly.
+- Desktop: `W A S D` walk, `Shift` run, `Space` jump, mouse look (click canvas to lock pointer), `E` / left click touch, `X` sit/stand, `P` pay, `Enter` chat, `G` extension manager, `Esc` close chat/pay/panel. `F` debug fly.
 - Touch: left joystick, right-side drag look, buttons 👆 Touch / 🪑 Sit / 💰 Pay / 💬 Chat / Jump.
 - Secrets: token comes from `?token=` in the URL, kept in `sessionStorage`, sent as `X-WebViewer-Token` on `fetch` and `?token=` on the WebSocket.
 
@@ -81,21 +84,22 @@ The bundle directory holds `scene.json` (REST snapshot + height grid for the JS 
 
 ```
 native/
-  include/webviewer/{json,heightmap,visibility_policy,local_scene_pack,scene,interactions,player_world,host}.h
-  src/            scene.cpp · interactions.cpp · player_world.cpp · host.cpp · main.cpp
+  include/webviewer/{json,heightmap,visibility_policy,local_scene_pack,scene,interactions,player_world,module_manager,host}.h
+  src/            scene.cpp · interactions.cpp · player_world.cpp · module_manager.cpp · host.cpp · main.cpp
   tests/test_main.cpp
 web/
   index.html app.css
   wasm/           wvcore.js + wvcore.wasm (Emscripten build of the shared C++ core)
-  src/            main.js · net.js · localhost.js · wasmcore.js · input.js
+  src/            main.js · net.js · localhost.js · wasmcore.js · input.js · extensions.js
   src/world/      world.js · sky.js · terrain.js · water.js · models.js · pixels.js
   src/ui/hud.js
   vendor/three/   three r170 (module + GLTFLoader)
   scenes/coastal/ static bundle: scene.json (REST snapshot + height grid) + assets
 demo/             coastal-demo.inrealm + coastal-demo.interactions.json
+extensions/       Edge-extension-style optional SL modules: inventory · social · media · marketplace
 tools/            make_demo_pack.py · export_web_bundle.py
-tests/            e2e_protocol.mjs · browser_e2e.py
-docs/             architecture.md · player-protocol-v1.md · port-map.md · sl-module-webification.md · sl-login-gateway-notes.md · screenshots/
+tests/            e2e_protocol.mjs · e2e_extensions.mjs · browser_e2e.py
+docs/             architecture.md · player-protocol-v1.md · port-map.md · sl-module-webification.md · module-extensions.md · sl-login-gateway-notes.md · screenshots/
 ```
 
 ## Interaction map (`*.interactions.json`)
@@ -127,20 +131,25 @@ The `.inrealm` manifest schema cannot carry interaction data, so touchables, sea
 - `GET /api/scene` → scene metadata, world (anchor, bounds, terrain, layers), water, environment, models (with `worldCenter` + `bounds`), and `interactions` (touchables / seats / payTargets / wallet with live balance).
 - `GET /assets/<pack-relative-path>` → pack assets; `GET /<web>` → static front-end.
 - `WS /ws/player` → `webviewer-player/1` (see `docs/player-protocol-v1.md`).
+- `GET /api/extensions` → locked core modules (`core[].locked=true`) + optional extension inventory (`state`, `pid`, `port`, `lastPid`, `lastSignal`, `lastExitCode`, `lastError`, `slModules`, `permissions`).
+- `POST /api/extensions/<id>/enable|disable|restart` → the only mutating endpoints: enable spawns the sidecar process group and waits for `/health`; **disable SIGTERMs/SIGKILLs the whole process group and reaps it**; core ids return `400 core_module_locked`; unknown → `404`.
+- `GET|POST /ext/<id>/<path>` → reverse proxy to a running extension (`503 extension_not_running` when off); the host injects the per-extension secret `X-WV-Ext-Token`.
 - Access token: loopback binds need none; non-loopback `--bind` without `--token` auto-generates a random 32-hex token. With a token, `/api/*`, `/assets/*`, `/ws/player` require `X-WebViewer-Token` or `?token=` (constant-time compare, otherwise `401 {"error":"unauthorized"}`); `index.html` stays publicly loadable so the page can read `?token=` from the URL.
-- CLI: `--pack <file> [--web-root web] [--library dir] [--bind host] [--port n] [--token t] [--interactions f] [--spawn x,y[,yaw]] [--verbose]`. With `--bind 0.0.0.0` the host also prints a `LAN (phone / same Wi-Fi): http://<ip>:<port>/?token=<t>` line per non-loopback IPv4 interface.
+- CLI: `--pack <file> [--web-root web] [--library dir] [--bind host] [--port n] [--token t] [--interactions f] [--spawn x,y[,yaw]] [--extensions dir | --no-extensions] [--ext-log-dir dir] [--verbose]`. With `--bind 0.0.0.0` the host also prints a `LAN (phone / same Wi-Fi): http://<ip>:<port>/?token=<t>` line per non-loopback IPv4 interface.
 
 ## Tests
 
 ```bash
-ctest --test-dir build --output-on-failure          # native unit tests (12 cases, 253 checks)
+ctest --test-dir build --output-on-failure          # native unit tests (14 cases, 324 checks)
 timeout 90 node tests/e2e_protocol.mjs               # host REST + WS protocol e2e (incl. token case)
-timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five actions + mobile, host & standalone
+timeout 90 node tests/e2e_extensions.mjs             # extension runtime e2e (48 checks: spawn, proxy, kill, autostart, token)
+timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five actions + extension panel + mobile, host & standalone
 ```
 
-- Native: JSON, RFC6455, PNG filters, visibility policy, pack load, GLB bounds + interactions validation, PlayerWorld walk/jump/fly + sit/stand/auto-stand.
+- Native: JSON, RFC6455, PNG filters, visibility policy, pack load, GLB bounds + interactions validation, PlayerWorld walk/jump/fly + sit/stand/auto-stand, ModuleManager manifest validation / core lock / real sidecar spawn→health→kill→respawn→crash→shutdown lifecycle.
 - Protocol e2e: REST fields, hello/welcome payloads, chat (rate-limit/empty/bad type), touch (reach/ray/nothing), sit/stand/unknown seat, pay (bad amount / not payable / insufficient funds / balance chain 1000→990→510→10), token 401/200/WS.
-- Browser e2e (`tests/browser_e2e.py`): in **both** host and standalone modes (standalone asserts the WASM core badge is active): connect, walk, touch, sit/stand, chat, pay (preset L$10 → 990 L$, thank-you line), over-limit rejection + Esc, mobile layout with the five action buttons. Screenshots in `docs/screenshots/`: `player-host*.png`, `player-standalone*.png`, `player-mobile.png`.
+- Extension e2e (`tests/e2e_extensions.mjs`): 7 locked core modules + 4 optional extensions; `autostart` social process alive; core disable → 400; enable inventory → PID alive → `/ext` proxy works (query forwarded, direct port rejects missing/wrong token with 401, token never leaked by API); disable → PID dead (ESRCH), proxy 503, `lastPid/lastSignal` recorded; respawn gets a new PID; restart swaps PID; host SIGTERM kills all sidecars; `--token` host protects `/api/extensions`, POST and `/ext/*`.
+- Browser e2e (`tests/browser_e2e.py`): in **both** host and standalone modes (standalone asserts the WASM core badge is active): connect, walk, touch, sit/stand, chat, pay (preset L$10 → 990 L$, thank-you line), over-limit rejection + Esc, extension panel (badge `1/4` → toggle inventory ON → card `运行中 · PID n · port` + summary, process alive by `os.kill(pid,0)` → toggle OFF → `已关闭 · 原 PID n 已终止（SIGTERM）`, process gone → badge back to `1/4`; standalone shows the "needs C++ Host" notice), mobile layout with the five action buttons. Screenshots in `docs/screenshots/`: `player-host*.png`, `player-standalone*.png`, `player-mobile.png`.
 
 ## Screenshots
 
@@ -150,12 +159,15 @@ timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five a
 | `docs/screenshots/player-host-sit.png` | seated on 观海长椅 (`bench_seat`), seated eye height, sea view |
 | `docs/screenshots/player-host-pay.png` | pay modal (presets L$5/10/25, sandbox notice, amount field) |
 | `docs/screenshots/player-standalone.png` | standalone static mode (HUD badge "本地 Web 模拟") |
+| `docs/screenshots/player-host-extensions.png` | extension manager panel: 7 locked core modules + inventory toggled ON (`运行中 · PID · 摘要`) |
+| `docs/screenshots/player-host-extensions-off.png` | inventory toggled OFF: `已关闭 · 原 PID n 已终止（SIGTERM · 退出码 143）` |
+| `docs/screenshots/player-standalone-extensions.png` | standalone mode: extensions need the C++ Host, core modules still listed |
 | `docs/screenshots/player-mobile.png` | 390×844 phone viewport with joystick + Touch/Sit/Pay/Chat/Jump |
 
 ## Scope & honest limitations
 
 - Verified on Linux x86_64 only (no MSVC build, no Windows run); browser e2e runs under SwiftShader software GL (≈1–5 fps in headless CI — movement is driven by the 33 ms sampler, not by frame rate).
-- No Second Life login, no real region connection, no avatars (first-person camera only), no audio/voice, no inventory, no Creator mode.
+- No Second Life login, no real region connection, no avatars (first-person camera only), no audio/voice, no Creator mode. The `inventory` / `social` / `media` / `marketplace` extensions are **local demo sidecars** with sample data to exercise the plug-and-play module runtime — they are not wired to a live SL session yet.
 - Standalone mode prefers the WASM shared core (`web/wasm/wvcore.wasm`, built from the same C++ sources); chat, the sandbox wallet (`localStorage`) and UI remain JS. `LocalHost.js` still contains a pure-JS simulation used only when WASM cannot load (no WebAssembly / file missing).
 - WASM core memory: the `.inrealm` pack is copied into Emscripten MEMFS at startup; large real-world packs will increase download size and startup time (demo pack: 106 KB).
 - The `.inrealm` demo pack is procedural (`tools/make_demo_pack.py`), not a captured SL region; arbitrary packs work as long as they follow the v2 `.inrealm` layout and reference PNG/GLB assets.

@@ -1,0 +1,199 @@
+# 扩展式模块架构（Edge 插件式：即插即用，点灭即杀进程）
+
+> 对应需求：把 SL（Second Life）除**必需模块**外的其余模块，尽可能做成「Edge 扩展」式的可选插件——装上就能用，开关一关就终止它对应的进程。
+>
+> 实现在 `native/include/webviewer/module_manager.h` · `native/src/module_manager.cpp` · `web/src/extensions.js` · `extensions/*`。
+
+## 1. 核心思路
+
+SL 原生 viewer 是单体进程，UI、库存、好友、媒体、市场、构建等全部编译进同一个可执行文件，关不掉也拆不出。WebViewer 把模块切成两类：
+
+| 类别 | 例子 | 运行方式 | 能否关闭 |
+|---|---|---|---|
+| **核心必需模块（core）** | 场景包运行时、玩家世界、渲染器、输入与相机、Host 协议、HUD 与基础交互、沙盒钱包 | 内嵌在 `webviewer-host`（或 standalone 的 `wvcore.wasm`）里，永远在线 | ❌ 锁定。`POST .../disable` 返回 `400 core_module_locked` |
+| **可选扩展（extension）** | 库存目录、好友与 IM 名录、音频与媒体流、市场商品目录…… | 每个扩展 = `extensions/<id>/` 目录 + `manifest.json`，由宿主以**独立进程组**拉起 | ✅ 开关打开＝`fork/exec` 拉起进程；开关关闭＝`SIGTERM` → `SIGKILL` 杀掉整个进程组并 `waitpid` 回收 |
+
+「像 Edge 扩展」指的是**模型**而不是浏览器扩展 API：每个模块自带清单（`manifest.json`），声明名称、版本、权限、对应 SL 原生模块；宿主统一扫描、校验、拉起、代理接口、终止。扩展代码不运行在浏览器里，也不会被注入到页面上下文，只监听 `127.0.0.1` 的随机端口，由宿主反向代理 `/ext/<id>/...` 对外暴露。
+
+```
+浏览器 (three.js + 扩展管理面板)
+   │  GET  /api/extensions            （只读清单：core 锁定的 + 可选扩展状态/PID）
+   │  POST /api/extensions/<id>/enable|disable|restart
+   │  GET  /ext/<id>/...              （扩展 HTTP 接口，仅运行中可用）
+   ▼
+webviewer-host (C++)
+   │  ModuleManager
+   │   ├─ core.*        内嵌，locked
+   │   └─ 扩展进程组（setsid，独立 pgid）
+   │        ├─ inventory   (python3 main.py, 127.0.0.1:<随机端口>, X-WV-Ext-Token)
+   │        ├─ social      (autostart: true)
+   │        ├─ media
+   │        └─ marketplace
+```
+
+## 2. SL 模块 → 核心 / 扩展映射
+
+依据 `docs/sl-module-webification.md` 的 P0 闭包，把「运行必不可少」的留在核心，其余按可独立交付、可单独关闭的粒度拆成扩展：
+
+| 类别 | 模块 | SL 原生来源 | 状态 |
+|---|---|---|---|
+| core.scene | 场景包运行时 | `llworld` / `llviewerregion` / `llviewerobject` / `local_scene_pack` | 锁定 |
+| core.world | 玩家世界（走/跑/跳/飞/坐/碰撞） | `llagent` / `llcharacter` 运动部分 / `PlayerWorld` | 锁定 |
+| core.render | 渲染器 | `llrender` / `pipeline` → three.js | 锁定 |
+| core.input | 输入与相机 | `llwindow` 输入 / `llviewercamera` | 锁定 |
+| core.net | Host 协议 | `llmessage` 的本地替代（HTTP + WS `webviewer-player/1`） | 锁定 |
+| core.ui | HUD 与五大基础交互 | `llui` 子集（聊天/触碰/坐下/付款外壳） | 锁定 |
+| core.wallet | 沙盒钱包 | `economy` 本地模拟（非真实支付） | 锁定 |
+| ext `inventory` | 库存目录（只读） | `llinventory` / `llviewerinventory` | 可选，默认关闭 |
+| ext `social` | 好友与 IM 名录 | `llimview` / `llinstantmessage` / `llfloaterfriends` | 可选，默认**自启** |
+| ext `media` | 音频与媒体流 | `llaudio` / `media_plugins` / `llmediasettings` | 可选，默认关闭 |
+| ext `marketplace` | 市场商品目录（只读） | `llfloatermarketplace` / `economy` 浏览面 | 可选，默认关闭 |
+| 暂不做扩展 | 登录网关、Caps/UDP 区域连接、Creator 构建发布、Dullahan/CEF 媒体插件、完整延迟渲染 | — | 仍属后端/原生路线或砍掉 |
+
+> 这 4 个演示扩展是**只读数据面侧车**（Python 标准库 `http.server`，无第三方依赖），用来说明扩展机制：真实接入 SL 时，把登录后的 session 交给对应扩展进程（或后端 BFF）即可替换数据来源，接口与启停语义不变。
+
+## 3. 扩展目录与 `manifest.json`
+
+```
+extensions/
+  inventory/
+    manifest.json
+    main.py          # entry：.py / .sh / 可执行文件
+```
+
+示例（`extensions/inventory/manifest.json`）：
+
+```json
+{
+  "manifestVersion": 1,
+  "id": "inventory",
+  "name": "库存目录",
+  "version": "0.1.0",
+  "description": "只读库存与文件夹浏览（对应 viewer 的 llinventory / llviewerinventory）。",
+  "slModules": ["llinventory", "llviewerinventory"],
+  "permissions": ["inventory.read"],
+  "entry": "main.py",
+  "autostart": false
+}
+```
+
+| 字段 | 必填 | 校验规则 |
+|---|---|---|
+| `manifestVersion` | 否 | 若存在必须为 `1` |
+| `id` | 是 | `^[a-z][a-z0-9_-]{1,31}$`，不允许 `.`（所以不可能与 `core.*` 撞名）；全目录唯一，重复的后来者标记为 `invalid` |
+| `name` / `version` | 是 | 非空字符串，≤64 / ≤32 字符 |
+| `description` | 否 | ≤240 字符 |
+| `entry` | 是 | 扩展目录内的相对路径；拒绝绝对路径、`\`、`..` 逃逸；必须是常规文件；扩展名 `.py`（用 `python3` 启动）、`.sh`（用 `/bin/sh` 启动）或具备可执行位 |
+| `args` | 否 | 字符串数组，≤16 项、每项 ≤200 字符；直接作为 argv 传给进程，**不经过 shell** |
+| `permissions` / `slModules` | 否 | 字符串数组，≤16 项、每项 ≤64 字符；仅展示与审计用途 |
+| `autostart` | 否 | 布尔；为 `true` 时宿主启动即拉起（示例中为 `social`） |
+| `required` | 否 | 必须缺省或 `false`——必需模块内嵌在宿主里，不能以扩展形式下发（写 `true` 会判为 `invalid`） |
+| `kind` | 否 | 仅支持 `"process"` |
+
+校验失败的清单不会被静默丢弃：它仍出现在 `/api/extensions` 的 `extensions[]` 里，`state: "invalid"` 并带 `lastError` 原因，面板上显示「清单无效」。
+
+## 4. 生命周期与「点灭即杀」
+
+`ModuleManager` 在宿主单线程事件循环里运行（`Host::tick()` 每 tick 调 `poll()` 做非阻塞 `waitpid`），生命周期如下：
+
+| 动作 | 宿主行为 | 结果状态 |
+|---|---|---|
+| 扫描（`init`） | 遍历 `extensions/`（按目录名排序），读取并校验 `manifest.json`，跳过无清单目录和隐藏目录；创建日志目录（`--ext-log-dir` / `$XDG_RUNTIME_DIR/webviewer-ext` / `/tmp/webviewer-ext-<uid>`） | `stopped` / `invalid` |
+| 自启（`autostart`） | 对 `autostart: true` 的扩展执行 enable；失败只记日志，不阻塞宿主启动 | `running` / `failed` |
+| **启用**（`enable`） | ① 选随机回环端口 + 生成 16 字节随机 token；② `fork()`，子进程 `setsid()`（新会话、新进程组）、stdin→`/dev/null`、stdout/stderr→`extensions-log/<id>.log`（0600）、`chdir(ext dir)`；③ 注入环境变量 `WV_EXT_ID` / `WV_EXT_PORT` / `WV_EXT_TOKEN` / `WV_EXT_DIR` / `WV_EXT_VERSION` / `WV_EXT_API=webviewer-ext/1`；④ `execvp`（不经 shell）；⑤ 最长 6 s 轮询 `GET /health`（带 `X-WV-Ext-Token`），要求 `200` 且 JSON `{"ok":true,"id":"<id>"}` | `starting` → `running`（记录 `pid/port`）；超时→杀进程组→`failed` + `health_timeout`；进程提前退出→`failed` + `startup_failed` |
+| **禁用**（`disable`，点灭） | 对**进程组** `kill(-pid, SIGTERM)`（`setsid` 失败时退回 `kill(pid)`）→ 最多等 1.5 s 用 `waitpid(WNOHANG)` 回收 → 仍存活则 `kill(-pid, SIGKILL)` → 阻塞 `waitpid` 回收 → 再补一发 `kill(-pid, SIGKILL)` 清掉组长先退后留下的同组孤儿。记录 `lastPid`、`lastSignal`（`SIGTERM`/`SIGKILL`）、`lastExitCode` | `stopped`；代理 `/ext/<id>/*` 立即返回 `503 extension_not_running` |
+| **重启**（`restart`） | 先按 disable 杀掉旧进程组，再按 enable 拉起新进程（PID 必然变化） | `running`（新 PID） |
+| **崩溃检测**（`poll`） | `waitpid(pid, WNOHANG)` 发现组长自行退出：清掉同组残留，记录退出码 | `crashed`（可再次打开开关重生） |
+| **宿主退出**（`Host::stop()` / 析构） | 对所有 `running/starting` 扩展执行 SIGTERM→SIGKILL 流程 | 不留孤儿进程 |
+
+要点：
+
+- **杀的是进程组，不是单个 PID**：扩展脚本再派生的子进程也在同一 pgid 内（Python `ThreadingHTTPServer` 线程同进程，天然覆盖）；组长退出后宿主还会补杀同组残留。
+- **幂等**：重复 enable 正在运行的扩展返回 200 且 PID 不变；重复 disable 已停止的扩展也返回 200。
+- **即插即用**：运行时把新扩展目录放进 `extensions/` 并重启宿主即可出现；不需改宿主源码或前端代码。
+
+## 5. 安全边界
+
+- 扩展只绑定 `127.0.0.1:<随机端口>`；不在 `0.0.0.0` 暴露。
+- 每个扩展实例有独立随机 token（`/dev/urandom`，32 hex），宿主代理时注入 `X-WV-Ext-Token`；token 只存在于宿主内存，`/api/extensions` 永远不返回它；直接访问扩展端口不带/带错 token 得到 `401`。
+- 浏览器的所有扩展调用都走宿主：`/ext/<id>/...` 与 `/api/*` 一样受 `--token`（LAN 串流自动生成）保护；未运行 → `503`，未知或核心模块 → `404`。
+- HTTP 方法门：`POST` 仅允许 `/api/extensions/*`；其余 `/api/*`、`/assets/*` 仍为只读，`POST /api/session` 等继续 `405`。
+- 清单约束：`entry` 必须落在扩展目录内、不可用 `required:true` 伪造核心、不可注入 id；`args` 直接 argv 传递不经 shell；清单上限 256 KB、解析深度受限（复用宿主 JSON 解析器）。
+- 日志文件 `0600`；宿主对代理响应有 2 MB 上限与 3 s 超时；`/ext/` 代理响应带 `Cache-Control: no-store`。
+- 已知限制（有意保留，未做）：无 cgroup/内存限额、无自动重启退避、无扩展签名校验——扩展被视为本地管理员安装的可信代码（和浏览器「加载解压缩的扩展」同级）。
+
+## 6. 宿主 API
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/extensions` | `{core:[{id,name,description,locked:true,embedded:true,state:"embedded"}...], extensions:[{id,name,version,description,valid,state,enabled,pid,port,autostart,lastPid,lastSignal,lastExitCode,lastError,logPath,uptimeMs,permissions,slModules}...], extensionsDir, runningCount, totalCount}` |
+| `POST /api/extensions/<id>/enable` | `200 {ok:true,id,action:"enable",extension:{…}}`；已运行则幂等返回；失败：`startup_failed` / `health_timeout` / `spawn_failed` → `500` |
+| `POST /api/extensions/<id>/disable` | `200 {ok:true,...state:"stopped",lastPid,lastSignal,lastExitCode}`；核心模块 → `400 {ok:false,error:"core_module_locked"}`；未知 → `404 unknown_extension`；清单无效 → `400 invalid_manifest` |
+| `POST /api/extensions/<id>/restart` | 杀旧进程组 + 重新拉起；其他错误同上 |
+| `GET /ext/<id>/<path>[?query]`（也支持 POST，请求体转发） | 反向代理到运行中扩展；`503 {error:"extension_not_running",id,state}`；`502 extension_unreachable`；未知/核心 `404` |
+
+`state` 取值：`stopped` · `starting` · `running` · `crashed` · `failed` · `invalid`。核心模块的 `state` 是 `embedded`。
+
+命令行：
+
+```
+--extensions <dir>   扩展目录（默认 $WEBVIEWER_EXTENSIONS，或 <web-root>/../extensions 若存在）
+--no-extensions      完全关闭扩展运行时（只有核心模块）
+--ext-log-dir <dir>  扩展进程 stdout/stderr 日志目录（默认 $XDG_RUNTIME_DIR/webviewer-ext 或 /tmp/webviewer-ext-<uid>）
+```
+
+## 7. 扩展进程约定
+
+宿主注入的环境变量：
+
+| 变量 | 含义 |
+|---|---|
+| `WV_EXT_ID` | 扩展 id |
+| `WV_EXT_PORT` | 只监听 `127.0.0.1` 的这个端口（宿主提前预留的空闲端口） |
+| `WV_EXT_TOKEN` | 每个实例随机 token；除 `/health` 外的请求也必须校验 `X-WV-Ext-Token` |
+| `WV_EXT_DIR` | 扩展目录绝对路径（进程 cwd 也是它） |
+| `WV_EXT_VERSION` | manifest 版本 |
+| `WV_EXT_API` | 固定 `webviewer-ext/1` |
+
+必须实现 `GET /health` → `200 application/json` 且响应体 `{"ok": true, "id": "<扩展 id>", "summary": "<一句话摘要，可省略>"}`。面板在扩展运行时会通过 `/ext/<id>/health` 取 `summary` 显示「接口已连通：…」。
+
+演示扩展的接口：
+
+| 扩展 | 接口 |
+|---|---|
+| `inventory` | `/health` · `/summary` · `/items?folder=&q=` |
+| `social` | `/health` · `/summary` · `/friends?online=1` · `/groups` |
+| `media` | `/health` · `/summary` · `/streams` · `/now-playing` |
+| `marketplace` | `/health` · `/summary` · `/listings?q=&maxPrice=` |
+
+## 8. 前端面板（Edge 扩展管理页风格）
+
+- HUD 增加「🧩 扩展 n/m」按钮（`#btnExtensions`，`m` 已安装、`n` 运行中）；指针锁定时按 `G` 打开/关闭面板，`Esc` 也可关闭。
+- 面板（`#extPanel`，`web/src/extensions.js`）：
+  - **核心模块**区：逐个列出 7 个锁定模块，带 🔒 必需标记，没有开关。
+  - **可选扩展**区：每张卡片显示首字图标、名称+版本、描述、状态点与状态行（`运行中 · PID 851 · 127.0.0.1:35731` / `未启用` / `已关闭 · 原 PID 851 已终止（SIGTERM · 退出码 143）` / `已崩溃` / `启动失败`）、SL 模块与权限 chip、`随宿主自启` chip；运行中时通过代理拉取 `/health` 显示摘要；右侧是 Edge 风格拨动开关。
+  - 拨动开关 → `POST …/enable|disable`，toast 提示新 PID 或被杀 PID；失败时卡片显示 `lastError`。
+- 独立 Web 模式（无 C++ Host）：面板提示「扩展是宿主管理的独立进程，需要 C++ Host 模式才能启用」，仍列出锁定的核心模块。
+- 浏览器验证截图：`docs/screenshots/player-host-extensions.png`（库存已开启、PID 存活）、`player-host-extensions-off.png`（已关闭、原 PID 已终止）、`player-standalone-extensions.png`（standalone 提示）。
+
+## 9. 测试与验证（已实测）
+
+```bash
+cmake --build build
+ctest --test-dir build --output-on-failure            # 新增 2 个 ModuleManager 单测
+timeout 90 node tests/e2e_extensions.mjs              # 扩展协议 e2e（48 项断言）
+timeout 420 python3 tests/browser_e2e.py --mode both  # 含面板交互 + 截图（host & standalone）
+```
+
+- 单测 `module_manager_manifest_validation_and_core_lock`：8 个目录的扫描结果（含路径穿越、绝对路径、`required:true`、非法 id、重复 id、坏 JSON、无清单目录），核心模块锁定，未知 id 拒绝。
+- 单测 `module_manager_enable_running_disable_kills_process`：真实拉起 Python 侧车 → `/health` 200 → token 校验（缺 token 401）→ 幂等 enable → disable 后 `kill(pid,0)` 返回 `ESRCH`、记录 `lastPid/lastSignal` → 重新 enable 得到新 PID → 绕过宿主 `SIGKILL` 后 `poll()` 报 `crashed` → `shutdown()` 杀干净 → 入口立即退出的扩展报 `startup_failed` 且退出码为 3。
+- 协议 e2e `tests/e2e_extensions.mjs`：清单/自启/核心锁定 400；enable 后 PID 存活、代理 `/health` 与查询参数转发；直连扩展端口无 token → 401；disable 后进程死亡、代理 503、`lastPid` 与 `SIGTERM` 记录；重启 social 换新 PID 且旧 PID 死亡；宿主 SIGTERM 退出时所有侧车被杀；`--token` 模式下 `/api/extensions`、`POST`、`/ext/*` 均要求宿主 token。
+- 浏览器 e2e：HUD 徽标 `1/4`；面板 7 个核心（无开关）+ 4 张扩展卡；social 自动运行且摘要经代理显示；打开 inventory 开关 → 卡片 `运行中 · PID n · port`、进程真实存活（`os.kill(pid,0)`）、摘要「8 件物品 · 4 个文件夹」、徽标 `2/4`；关闭开关 → `已关闭 · 原 PID n 已终止（SIGTERM · 退出码 143）`、进程真实消失、徽标回到 `1/4`；关闭面板后无控制台报错；standalone 模式显示提示与 7 个锁定核心。
+
+## 10. 后续可扩展方向
+
+- 把 `media` 换成真实 `llaudio`/流地址播放（浏览器 `<audio>` + 扩展下发 URL）；
+- `social` 接 IM 中继（WebSocket 事件由宿主转发到扩展）；
+- 增加进程资源限制（`setrlimit` / cgroup）与崩溃自动重启退避；
+- 扩展清单签名（Ed25519）与按 `permissions` 的细粒度宿主授权；
+- 把登录网关（`docs/sl-login-gateway-notes.md`）做成一个不可关闭的宿主内建模块，供各扩展共用会话。
