@@ -119,3 +119,25 @@ webviewer 前端（现有 three.js 渲染 + WASM PlayerWorld 交互规则）
 - 实测协议修正：当前 `login.cgi` 接受 `Content-Type: application/llsd+xml` 的**扁平参数 LLSD**（`first/last/passwd/.../options` 直接作为 `<llsd><map>`），XML-RPC `methodCall` 包装会返回 HTTP 400。
 - 凭证格式对齐 `LLPanelLogin::getFields` / `LLCredential::getLoginParams`：单段用户名按旧式 agent 处理（`first=<username>`、`last=Resident`），`passwd="$1$"+md5(password)`。
 - 本次登录成功仅表示会话凭证获取成功；尚未建立 Region UDP 电路/CAPS，未进入区域画面。进程退出后会话凭证随内存丢弃，未写盘、未打印日志。
+
+## 10. 阶段 2 已落地：Region UDP 电路 + CAPS + 真实入区验证（2026-12-27）
+
+新增模块：
+
+- `gateway/sl_region.py`：最小 SL UDP 区域客户端。实现 6 字节包头、Zerocode 编解码、ACK 捎带（250ms 超时单独 PacketAck）、UseCircuitCode → RegionHandshake → RegionHandshakeReply → CompleteAgentMovement → AgentMovementComplete → AgentUpdate 1 Hz / StartPingCheck→CompletePingCheck / LogoutRequest；`ObjectUpdate` / `ImprovedTerseObjectUpdate` / `CoarseLocationUpdate` / `KillObject` / `ChatFromSimulator` 先上报事件（对象完整解码留到下一阶段）。
+- `gateway/sl_caps.py`：向 `seed_capability` POST LLSD 能力名数组，返回 `{name: url}`；对外只暴露能力名，不暴露带会话密值的 URL。
+- `gateway/sl_region_session.py`：RegionSession 管理握手、后台 UDP pump、1 Hz AgentUpdate、CAPS 拉取、最近 50 条本地聊天与事件计数；`/sl/enter` 同步等待握手完成后返回 region/position/capabilities。
+- `gateway/sl_login_gateway.py`：新增 `POST /sl/enter`、`GET /sl/region/status`；`logout` 先停 UDP 电路再删会话；`/sl/session/status` 增加 `entered` 与真实区域名。
+- 测试：`test_sl_region.py` 6 个、`test_sl_caps.py` 4 个、`test_sl_region_gateway.py` 2 个；网关合计 24 个 unittest 全过。
+
+**协议关键修正**：SL UDP 包头 `seq` 与 ACK 尾包号是大端；**消息模板字段（U16/U32/U64/F32、Variable-2 长度）是小端**（viewer `htolememcpy`），UUID 16 字节原样。此前全部按大端打包导致模拟器静默丢包（表现为 UseCircuitCode 无 ACK）。
+
+**真实账号实测（fashiona / agni，2026-12-27）**：
+
+- `POST /sl/login` → 200 `online`
+- `POST /sl/enter` → 200，耗时约 2.8 s，`connected=true`，区域 `Halosaur`，`region_id=ef342838-f1c1-4a45-896d-7fe26f288354`，位置约 `(116.19, 201.50, 53.05)`，`channelVersion=Second Life Server 2026-11-24.45447161591`
+- CAPS 拉到 10 个：`AgentState, AvatarRenderInfo, EventQueueGet, FetchInventoryDescendents2, FetchLibDescendents2, GetDisplayNames, GetMesh, GetMesh2, GetTexture, SimulatorFeatures`
+- 持续收到 `ObjectUpdate` 等区域消息（约 5s 内 in 218 / out 15，ACK 捎带后出包降至 ~3/s）；`/sl/logout` 收到 `LogoutReply` 后清理会话。
+- 响应与日志脱敏检查：无 `session_id` / `secure_session_id` / `seed_capability` / CAPS URL / 密码 / `webSession` 泄露。
+
+**下一步（阶段 3）**：解析 `LayerData` 地形与 `ObjectUpdate` / `ImprovedTerseObjectUpdate` 到结构化世界，接 `EventQueueGet` 与 GetTexture/GetMesh，把区域数据喂给 three.js 手机端渲染，并接入 WebViewer Host 的登录/入区入口。

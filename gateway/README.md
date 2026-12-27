@@ -16,8 +16,10 @@ Endpoints:
 |---|---|---|---|
 | GET | `/health` | — | service info + in-memory session count |
 | POST | `/sl/login` | `{username,password,grid?,start?,accept_tos?,read_critical?,token?,mfa_hash?}` | proxies to `https://login.agni.lindenlab.com/cgi-bin/login.cgi` (or Aditi) |
-| POST | `/sl/logout` | `{webSession}` | drops in-memory session |
-| GET | `/sl/session/status?webSession=...` | — | non-secret session summary |
+| POST | `/sl/enter` | `{webSession}` | opens the region UDP circuit (UseCircuitCode → RegionHandshake → RegionHandshakeReply → CompleteAgentMovement → AgentMovementComplete), fetches CAPS seed names, returns live region/position/capability summary |
+| GET | `/sl/region/status?webSession=...` | — | live circuit status, position, packet counters, recent local chat, CAPS names |
+| POST | `/sl/logout` | `{webSession}` | sends LogoutRequest, stops UDP pump, drops in-memory session |
+| GET | `/sl/session/status?webSession=...` | — | non-secret session summary (includes `entered` + region name after `/sl/enter`) |
 
 Login flow responses (`ok` true/false):
 
@@ -38,12 +40,31 @@ Login flow responses (`ok` true/false):
   `webSession` token.
 * Plain HTTP login URLs are rejected except loopback mock servers used in tests.
 
+### Region entry + CAPS
+
+* UDP packet header: 1-byte flags, **big-endian** U32 sequence, 1-byte offset;
+  low-frequency message ids are big-endian U16 (`0xFFFF`, U16).
+* **Template message fields are little-endian** (U16/U32/U64/F32 and
+  Variable-2 length prefixes); UUIDs are raw 16 bytes. ACK-tail packet ids are
+  big-endian U32. This matches viewer `htolememcpy` in `llmessage/message.h`
+  and is the single most common reason a hand-rolled client gets no
+  `RegionHandshake`.
+* ACKs piggyback on the next outgoing packet; a standalone `PacketAck` is sent
+  after 250 ms if nothing else is sent. `StartPingCheck` is answered with
+  `CompletePingCheck`; `AgentUpdate` is sent at 1 Hz.
+* `Seed capability` POSTs an LLSD array of capability names and returns
+  `{name: url}`. Only capability *names* are exposed by the gateway; URLs carry
+  per-session secrets and stay in memory.
+* `/sl/enter` requires RegionHandshake + AgentMovementComplete + at least one
+  CAPS lookup, so HTTP 200 means the avatar is actually in a region (not just
+  authenticated).
+
 ## Tests
 
 ```bash
-python3 -m unittest gateway.tests.test_sl_login -v   # 12 tests, mock login.cgi
+python3 -m unittest gateway.tests.test_sl_login gateway.tests.test_sl_region   gateway.tests.test_sl_caps gateway.tests.test_sl_region_gateway -v
 ```
 
-Not yet implemented: Region UDP circuit / CAPS / asset pipeline. Login alone
-does not enter a region; it only yields the session credentials needed for the
-next stage.
+Not yet implemented: terrain LayerData / ObjectUpdate decoding, EventQueueGet,
+texture J2K / mesh asset download, region crossing / teleport, and browser
+rendering of the real SL scene.

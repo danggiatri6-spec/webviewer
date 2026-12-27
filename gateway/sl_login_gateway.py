@@ -4,8 +4,10 @@
 Endpoints (JSON):
   GET  /health           service info + in-memory session count
   POST /sl/login         {username,password,grid?,start?,accept_tos?,read_critical?,token?,mfa_hash?}
+  POST /sl/enter         {webSession[, timeout?]}  login -> UDP circuit + RegionHandshake + CAPS
   POST /sl/logout        {webSession}
   GET  /sl/session/status?webSession=...  (non-secret summary of stored session)
+  GET  /sl/region/status?webSession=...   (live region circuit / position / CAPS summary)
 
 Security model:
   * credentials are forwarded only to Linden's login.cgi and never stored;
@@ -32,12 +34,14 @@ if __package__ in (None, ""):
         GRID_ALIASES, LoginRequest, SlLoginError, SlLoginInputError, SlLoginProtocolError,
         SlLoginTransportError, login_to_simulator, public_login_result,
     )
+    from gateway.sl_region_session import RegionSession
 else:
     from . import __version__
     from .sl_login import (
         GRID_ALIASES, LoginRequest, SlLoginError, SlLoginInputError, SlLoginProtocolError,
         SlLoginTransportError, login_to_simulator, public_login_result,
     )
+    from .sl_region_session import RegionSession
 
 MAX_BODY_BYTES = 64 * 1024
 LOGIN_FIELDS = ("username", "password", "grid", "start", "accept_tos", "read_critical",
@@ -70,6 +74,7 @@ class SessionStore:
             "start_location": result.get("start_location", ""),
             "home": result.get("home", {}),
             "login_at": time.time(),
+            "region_session": None,
         }
         with self._lock:
             self._sessions[token] = record
@@ -92,11 +97,17 @@ class LoginGateway:
     """Business logic separated from HTTP for unit tests / embedding."""
 
     def __init__(self, *, default_grid: str = "agni", login_url: str | None = None,
-                 http_post=None, timeout: float = 30.0) -> None:
+                 http_post=None, timeout: float = 30.0,
+                 region_client_factory=None, caps_fetcher=None,
+                 region_connect_timeout: float = 12.0, caps_timeout: float = 12.0) -> None:
         self.default_grid = default_grid
         self.login_url = login_url  # optional override (loopback mock only if http)
         self.http_post = http_post
         self.timeout = timeout
+        self.region_client_factory = region_client_factory
+        self.caps_fetcher = caps_fetcher
+        self.region_connect_timeout = region_connect_timeout
+        self.caps_timeout = caps_timeout
         self.sessions = SessionStore()
 
     def handle_login(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -145,10 +156,51 @@ class LoginGateway:
             return 200, {"ok": True, **public}
         return 200, public_login_result(result)
 
+    def handle_enter(self, payload: dict[str, Any], *, timeout: float | None = None) -> tuple[int, dict[str, Any]]:
+        token = payload.get("webSession") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token:
+            return 400, {"ok": False, "error": "webSession_required"}
+        session = self.sessions.get(token)
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        existing: RegionSession | None = session.get("region_session")
+        if existing is not None and existing.public_state().get("connected"):
+            return 200, existing.public_state()
+        if existing is not None:
+            existing.stop()
+        region = RegionSession(
+            session,
+            client_factory=self.region_client_factory,
+            caps_fetcher=self.caps_fetcher,
+            connect_timeout=self.region_connect_timeout if timeout is None else max(0.1, min(float(timeout), 30.0)),
+            caps_timeout=self.caps_timeout,
+        )
+        session["region_session"] = region
+        state = region.start(timeout=self.region_connect_timeout if timeout is None else max(0.1, min(float(timeout), 30.0)))
+        if state.get("connected"):
+            return 200, {**state, "entered": True}
+        return 504, {**state, "ok": False, "entered": False, "error": "region_connect_timeout"}
+
+    def handle_region_status(self, token: str) -> tuple[int, dict[str, Any]]:
+        session = self.sessions.get(token) if token else None
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None:
+            return 200, {"ok": True, "entered": False, "connected": False, "status": "not_entered"}
+        return 200, {**region.public_state(), "entered": bool(region.public_state().get("connected"))}
+
     def handle_logout(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         token = payload.get("webSession") if isinstance(payload, dict) else None
         if not isinstance(token, str) or not token:
             return 400, {"ok": False, "error": "webSession_required"}
+        session = self.sessions.get(token)
+        if session and session.get("region_session") is not None:
+            try:
+                session["region_session"].stop()
+            except Exception:  # noqa: BLE001 - logout must still remove session
+                pass
+            session["region_session"] = None
         removed = self.sessions.remove(token)
         return 200, {"ok": True, "removed": removed}
 
@@ -156,12 +208,19 @@ class LoginGateway:
         session = self.sessions.get(token) if token else None
         if not session:
             return 404, {"ok": False, "error": "unknown_session"}
+        region_session = session.get("region_session")
+        region_state = region_session.public_state() if region_session is not None else None
         return 200, {
             "ok": True,
             "agentId": session["agent_id"],
             "displayName": session["display_name"],
-            "region": {"x": session["region_x"], "y": session["region_y"], "name": session["agent_region_access"]},
+            "region": {
+                "x": session["region_x"], "y": session["region_y"],
+                "name": (region_state or {}).get("region", {}).get("name", ""),
+                "access": session["agent_region_access"],
+            },
             "hasSeedCapability": bool(session["seed_capability"]),
+            "entered": bool(region_state and region_state.get("connected")),
             "createdAt": session["created_at"],
         }
 
@@ -225,13 +284,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "grids": ["agni", "aditi"], "sessions": gw.sessions.count(),
             })
             return
-        if path == "/sl/session/status":
+        if path in ("/sl/session/status", "/sl/region/status"):
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
             token = ""
             for pair in query.split("&"):
                 if pair.startswith("webSession="):
                     token = pair.split("=", 1)[1]
-            code, obj = gw.handle_session_status(token)
+            if path == "/sl/session/status":
+                code, obj = gw.handle_session_status(token)
+            else:
+                code, obj = gw.handle_region_status(token)
             self._send_json(code, obj)
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
@@ -239,7 +301,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         gw: LoginGateway = self.server.gateway  # type: ignore[attr-defined]
-        if path not in ("/sl/login", "/sl/logout"):
+        if path not in ("/sl/login", "/sl/logout", "/sl/enter"):
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
         code, payload = self._read_json()
@@ -248,6 +310,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         if path == "/sl/login":
             code, obj = gw.handle_login(payload)
+        elif path == "/sl/enter":
+            code, obj = gw.handle_enter(payload)
         else:
             code, obj = gw.handle_logout(payload)
         self._send_json(code, obj)
@@ -265,8 +329,12 @@ def main() -> int:
     ap.add_argument("--grid", default="agni", choices=["agni", "aditi"])
     ap.add_argument("--login-url", default=None, help="override login.cgi URL (http allowed only for loopback)")
     ap.add_argument("--timeout", type=float, default=30.0)
+    ap.add_argument("--region-timeout", type=float, default=12.0)
+    ap.add_argument("--caps-timeout", type=float, default=12.0)
     args = ap.parse_args()
-    srv = make_server(args.host, args.port, default_grid=args.grid, login_url=args.login_url, timeout=args.timeout)
+    srv = make_server(args.host, args.port, default_grid=args.grid, login_url=args.login_url,
+                      timeout=args.timeout, region_connect_timeout=args.region_timeout,
+                      caps_timeout=args.caps_timeout)
     print(f"webviewer-sl-gateway listening on http://{args.host}:{args.port} (grid={args.grid})", flush=True)
     try:
         srv.serve_forever()

@@ -345,7 +345,10 @@ def public_login_result(result: dict) -> dict:
             "region": {
                 "x": result.get("region_x"),
                 "y": result.get("region_y"),
-                "name": result.get("agent_region_access", ""),
+                # Region name is only known after the UDP RegionHandshake;
+                # agent_region_access is a rating code (e.g. "A"/"M"/"G").
+                "name": "",
+                "access": result.get("agent_region_access", ""),
                 "simIp": result.get("sim_ip", ""),
                 "simPort": result.get("sim_port"),
             },
