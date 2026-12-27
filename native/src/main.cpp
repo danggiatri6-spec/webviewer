@@ -37,13 +37,14 @@ void printUsage(const char* argv0)
         "  --port <n>          TCP port, 0 = ephemeral (default: 8040)\n"
         "  --spawn <x,y[,yaw]> explicit spawn point in region-local meters (default: auto, scene centre)\n"
         "  --interactions <f>  interaction sidecar JSON (touch/seat/pay); default: <pack>.interactions.json if present\n"
-        "  --token <t>         require a shared token on /api, /assets and /ws (auto-generated for non-loopback --bind)\n"
+        "  --token <t>         require a shared token on /api, /assets, /ext, /sl-api and /ws (auto-generated for non-loopback --bind)\n"
         "  --extensions <dir>  Edge-extension-style optional SL modules directory\n"
         "                      (default: $WEBVIEWER_EXTENSIONS or <web-root>/../extensions if present; empty = none)\n"
         "  --no-extensions     disable the extension runtime entirely (core modules only)\n"
         "  --ext-log-dir <d>   where extension process logs go (default: $XDG_RUNTIME_DIR/webviewer-ext or /tmp)\n"
         "  --ext-data-dir <d>  persistent extension data root, one subdir per extension id\n"
         "                      (default: $XDG_DATA_HOME/webviewer/ext-data or ~/.local/share/webviewer/ext-data)\n"
+        "  --sl-gateway-port <n>  loopback port of the Python Second Life gateway (default: 8789, 0 = off)\n"
         "  --verbose           log connection events to stderr\n"
         "  --help              show this help\n",
         argv0);
@@ -184,6 +185,12 @@ int main(int argc, char** argv)
             opts.ext_log_dir = needValue("--ext-log-dir");
         } else if (arg == "--ext-data-dir") {
             opts.ext_data_dir = needValue("--ext-data-dir");
+        } else if (arg == "--sl-gateway-port") {
+            opts.sl_gateway_port = std::atoi(needValue("--sl-gateway-port"));
+            if (opts.sl_gateway_port < 0 || opts.sl_gateway_port > 65535) {
+                std::fprintf(stderr, "error: --sl-gateway-port out of range\n");
+                return 2;
+            }
         } else if (arg == "--verbose") {
             opts.verbose = true;
         } else {

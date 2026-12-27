@@ -1,0 +1,3992 @@
+{
+ "schema": 1,
+ "source": "inrealm/sl-hybrid-viewer/indra/newview/skins/default/xui/en/menu_viewer.xml",
+ "generatedBy": "tools/extract_native_menu.py",
+ "stats": {
+  "topLevel": 10,
+  "visibleTopLevel": 6,
+  "leaves": 462,
+  "submenus": 48
+ },
+ "menus": [
+  {
+   "name": "Me",
+   "label": "Me",
+   "visible": true,
+   "items": [
+    {
+     "type": "call",
+     "name": "Profile",
+     "label": "Profile...",
+     "function": "ShowAgentProfile",
+     "parameter": "agent"
+    },
+    {
+     "type": "check",
+     "name": "Inventory",
+     "label": "Inventory...",
+     "function": "Floater.Toggle",
+     "parameter": "inventory",
+     "shortcut": "control|I"
+    },
+    {
+     "type": "call",
+     "name": "Places",
+     "label": "Places...",
+     "function": "Tools.Link",
+     "parameter": "",
+     "shortcut": "control|L"
+    },
+    {
+     "type": "call",
+     "name": "Visited Places",
+     "label": "Visited places...",
+     "function": "Tools.Unlink",
+     "parameter": "",
+     "shortcut": "control|shift|L"
+    },
+    {
+     "type": "call",
+     "name": "Picks",
+     "label": "Picks...",
+     "function": "ShowAgentProfilePicks",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Experiences",
+     "label": "Experiences...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "experiences"
+    },
+    {
+     "type": "call",
+     "name": "Camera Controls",
+     "label": "Camera Controls...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "camera",
+     "shortcut": "control|K"
+    },
+    {
+     "type": "call",
+     "name": "Notifications",
+     "label": "Notifications...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "notification_well_window",
+     "shortcut": "alt|shift|N"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "check",
+     "name": "Away",
+     "label": "Away",
+     "function": "World.SetAway",
+     "parameter": ""
+    },
+    {
+     "type": "check",
+     "name": "Do Not Disturb",
+     "label": "Do Not Disturb",
+     "function": "World.SetDoNotDisturb",
+     "parameter": ""
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Buy and Sell L$",
+     "label": "Buy L$...",
+     "function": "BuyCurrency",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "MarketplaceListings",
+     "label": "Marketplace listings...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "marketplace_listings"
+    },
+    {
+     "type": "call",
+     "name": "Manage My Account",
+     "label": "Account dashboard...",
+     "function": "PromptShowURL",
+     "parameter": "WebLaunchJoinNow,http://secondlife.com/account/"
+    },
+    {
+     "type": "call",
+     "name": "Membership",
+     "label": "[Membership]",
+     "function": "Advanced.ShowURL",
+     "parameter": "https://secondlife.com/my/account/membership.php"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Preferences",
+     "label": "Preferences...",
+     "function": "Floater.Toggle",
+     "parameter": "preferences",
+     "shortcut": "control|P"
+    },
+    {
+     "type": "call",
+     "name": "Toolbars",
+     "label": "Toolbar buttons...",
+     "function": "Floater.Toggle",
+     "parameter": "toybox"
+    },
+    {
+     "type": "call",
+     "name": "Hide UI",
+     "label": "Hide all controls",
+     "function": "View.ToggleUI",
+     "parameter": "",
+     "shortcut": "control|shift|U"
+    },
+    {
+     "type": "check",
+     "name": "Show HUD Attachments",
+     "label": "Show HUD Attachments",
+     "function": "View.ShowHUDAttachments",
+     "parameter": "",
+     "shortcut": "alt|shift|H"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Quit",
+     "label": "Exit [APP_NAME]",
+     "function": "File.Quit",
+     "parameter": "",
+     "shortcut": "control|Q"
+    }
+   ]
+  },
+  {
+   "name": "Avatar",
+   "label": "Avatar",
+   "visible": true,
+   "items": [
+    {
+     "type": "call",
+     "name": "NowWearing",
+     "label": "Now wearing...",
+     "function": "NowWearing",
+     "parameter": "",
+     "shortcut": "control|O"
+    },
+    {
+     "type": "call",
+     "name": "ChangeOutfit",
+     "label": "My outfits...",
+     "function": "CustomizeAvatar",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Hover Height",
+     "label": "Hover height...",
+     "function": "HoverHeight",
+     "parameter": "",
+     "shortcut": "alt|control|H"
+    },
+    {
+     "type": "call",
+     "name": "Edit My Shape",
+     "label": "Edit shape...",
+     "function": "EditShape",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Edit Outfit",
+     "label": "Edit outfit parts...",
+     "function": "EditOutfit",
+     "parameter": ""
+    },
+    {
+     "type": "submenu",
+     "name": "Take Off >",
+     "label": "Take off",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "submenu",
+       "name": "Clothes >",
+       "label": "Clothes",
+       "shortcut": "",
+       "items": [
+        {
+         "type": "call",
+         "name": "Shirt",
+         "label": "Shirt",
+         "function": "Edit.TakeOff",
+         "parameter": "shirt"
+        },
+        {
+         "type": "call",
+         "name": "Pants",
+         "label": "Pants",
+         "function": "Edit.TakeOff",
+         "parameter": "pants"
+        },
+        {
+         "type": "call",
+         "name": "Skirt",
+         "label": "Skirt",
+         "function": "Edit.TakeOff",
+         "parameter": "skirt"
+        },
+        {
+         "type": "call",
+         "name": "Shoes",
+         "label": "Shoes",
+         "function": "Edit.TakeOff",
+         "parameter": "shoes"
+        },
+        {
+         "type": "call",
+         "name": "Socks",
+         "label": "Socks",
+         "function": "Edit.TakeOff",
+         "parameter": "socks"
+        },
+        {
+         "type": "call",
+         "name": "Jacket",
+         "label": "Jacket",
+         "function": "Edit.TakeOff",
+         "parameter": "jacket"
+        },
+        {
+         "type": "call",
+         "name": "Gloves",
+         "label": "Gloves",
+         "function": "Edit.TakeOff",
+         "parameter": "gloves"
+        },
+        {
+         "type": "call",
+         "name": "Self Undershirt",
+         "label": "Undershirt",
+         "function": "Edit.TakeOff",
+         "parameter": "undershirt"
+        },
+        {
+         "type": "call",
+         "name": "Self Underpants",
+         "label": "Underpants",
+         "function": "Edit.TakeOff",
+         "parameter": "underpants"
+        },
+        {
+         "type": "call",
+         "name": "Self Tattoo",
+         "label": "Tattoo",
+         "function": "Edit.TakeOff",
+         "parameter": "tattoo"
+        },
+        {
+         "type": "call",
+         "name": "Self Physics",
+         "label": "Physics",
+         "function": "Edit.TakeOff",
+         "parameter": "physics"
+        },
+        {
+         "type": "call",
+         "name": "Self Alpha",
+         "label": "Alpha",
+         "function": "Edit.TakeOff",
+         "parameter": "alpha"
+        },
+        {
+         "type": "separator"
+        },
+        {
+         "type": "call",
+         "name": "All Clothes",
+         "label": "All Clothes",
+         "function": "Edit.TakeOff",
+         "parameter": "all"
+        }
+       ]
+      },
+      {
+       "type": "submenu",
+       "name": "Avatar Detach HUD",
+       "label": "HUD",
+       "shortcut": "",
+       "items": []
+      },
+      {
+       "type": "submenu",
+       "name": "Avatar Detach",
+       "label": "Detach",
+       "shortcut": "",
+       "items": []
+      },
+      {
+       "type": "call",
+       "name": "Detach All",
+       "label": "Detach All",
+       "function": "Self.RemoveAllAttachments",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "call",
+     "name": "Remove Selected Attachments",
+     "label": "Remove selected attachments",
+     "function": "Attachment.Detach",
+     "parameter": "",
+     "shortcut": "alt|shift|R"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Avatar Welcome Pack",
+     "label": "Avatar Welcome Pack...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "avatar_welcome_pack"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Sit stand",
+     "label": "Sit / stand",
+     "function": "Self.ToggleSitStand",
+     "parameter": "",
+     "shortcut": "alt|shift|S"
+    },
+    {
+     "type": "call",
+     "name": "Fly land",
+     "label": "Fly / land",
+     "function": "Agent.toggleFlying",
+     "parameter": "",
+     "shortcut": "HOME"
+    },
+    {
+     "type": "call",
+     "name": "Stop Animating My Avatar",
+     "label": "Stop animations",
+     "function": "Tools.StopAllAnimations",
+     "parameter": "",
+     "shortcut": "alt|shift|A"
+    },
+    {
+     "type": "check",
+     "name": "WalkRunFly",
+     "label": "Walk / run / fly...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "moveview"
+    },
+    {
+     "type": "check",
+     "name": "Always Run",
+     "label": "Always run",
+     "function": "World.AlwaysRun",
+     "parameter": "",
+     "shortcut": "control|R"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "check",
+     "name": "Gestures",
+     "label": "Gestures...",
+     "function": "Floater.Toggle",
+     "parameter": "gestures",
+     "shortcut": "control|G"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Reset Skeleton",
+     "label": "Reset skeleton",
+     "function": "Avatar.ResetSelfSkeleton",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Reset Skeleton And Animations",
+     "label": "Reset skeleton and animations",
+     "function": "Avatar.ResetSelfSkeletonAndAnimations",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "MyScripts",
+     "label": "Attachment scripts...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "my_scripts"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Help with avatars",
+     "label": "Help with avatars...",
+     "function": "Advanced.ShowURL",
+     "parameter": "https://community.secondlife.com/knowledgebase/english/controlling-your-avatars-appearance-r216/"
+    }
+   ]
+  },
+  {
+   "name": "Communicate",
+   "label": "Communicate",
+   "visible": true,
+   "items": [
+    {
+     "type": "check",
+     "name": "Conversations",
+     "label": "Conversations...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "im_container",
+     "shortcut": "control|T"
+    },
+    {
+     "type": "check",
+     "name": "Nearby Chat",
+     "label": "Nearby Chat...",
+     "function": "Communicate.NearbyChat",
+     "parameter": "",
+     "shortcut": "control|H"
+    },
+    {
+     "type": "check",
+     "name": "Speak",
+     "label": "Speak",
+     "function": "Agent.ToggleMicrophone",
+     "parameter": "speak"
+    },
+    {
+     "type": "check",
+     "name": "Conversation Log...",
+     "label": "Conversation Log...",
+     "function": "Floater.Toggle",
+     "parameter": "conversation"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "check",
+     "name": "Gestures",
+     "label": "Gestures...",
+     "function": "Floater.Toggle",
+     "parameter": "gestures",
+     "shortcut": "control|G"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "check",
+     "name": "My Friends",
+     "label": "Friends",
+     "function": "SideTray.PanelPeopleTab",
+     "parameter": "friends_panel",
+     "shortcut": "control|shift|F"
+    },
+    {
+     "type": "check",
+     "name": "My Groups",
+     "label": "Groups",
+     "function": "SideTray.PanelPeopleTab",
+     "parameter": "groups_panel",
+     "shortcut": "control|shift|G"
+    },
+    {
+     "type": "check",
+     "name": "Active Speakers",
+     "label": "Nearby people",
+     "function": "SideTray.PanelPeopleTab",
+     "parameter": "nearby_panel",
+     "shortcut": "control|shift|A"
+    },
+    {
+     "type": "check",
+     "name": "Block List",
+     "label": "Block List",
+     "function": "SideTray.PanelPeopleTab",
+     "parameter": "blocked_panel"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "check",
+     "name": "Do Not Disturb",
+     "label": "Do Not Disturb",
+     "function": "World.SetDoNotDisturb",
+     "parameter": ""
+    }
+   ]
+  },
+  {
+   "name": "World",
+   "label": "World",
+   "visible": true,
+   "items": [
+    {
+     "type": "call",
+     "name": "InRealm Sign In",
+     "label": "Sign In to InRealm...",
+     "function": "HybridWorld.InRealmLogin",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Open Local InRealm Scene",
+     "label": "Open Local InRealm Scene...",
+     "function": "InRealm.OpenLocalScene",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Close Local InRealm Scene",
+     "label": "Close Local InRealm Scene",
+     "function": "InRealm.CloseLocalScene",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Export Local InRealm Scene",
+     "label": "Export Local InRealm Scene...",
+     "function": "InRealm.ExportLocalScene",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Publish InRealm Scene to Cloud",
+     "label": "Publish InRealm Scene to Cloud...",
+     "function": "InRealm.PublishScene",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Create Landmark Here",
+     "label": "Landmark This Place",
+     "function": "World.CreateLandmark",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Destinations",
+     "label": "Destinations...",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "destinations"
+    },
+    {
+     "type": "check",
+     "name": "World Map",
+     "label": "World map",
+     "function": "Floater.Toggle",
+     "parameter": "world_map",
+     "shortcut": "control|M"
+    },
+    {
+     "type": "check",
+     "name": "Mini-Map",
+     "label": "Mini-map",
+     "function": "Floater.Toggle",
+     "parameter": "mini_map",
+     "shortcut": "control|shift|M"
+    },
+    {
+     "type": "call",
+     "name": "Events",
+     "label": "Events",
+     "function": "Advanced.ShowURL",
+     "parameter": "https://secondlife.com/my/community/events",
+     "shortcut": "control|E"
+    },
+    {
+     "type": "check",
+     "name": "Search",
+     "label": "Search...",
+     "function": "Avatar.ToggleSearch",
+     "parameter": "",
+     "shortcut": "control|F"
+    },
+    {
+     "type": "call",
+     "name": "LegacySearch",
+     "label": "Legacy Search...",
+     "function": "Floater.Toggle",
+     "parameter": "legacy_search"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Teleport Home",
+     "label": "Teleport home",
+     "function": "World.TeleportHome",
+     "parameter": "",
+     "shortcut": "control|shift|H"
+    },
+    {
+     "type": "call",
+     "name": "Set Home to Here",
+     "label": "Set home to here",
+     "function": "World.SetHomeLocation",
+     "parameter": ""
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Take Snapshot",
+     "label": "Snapshot",
+     "function": "Floater.Show",
+     "parameter": "snapshot",
+     "shortcut": "control|shift|S"
+    },
+    {
+     "type": "call",
+     "name": "Capture 360",
+     "label": "360 snapshot",
+     "function": "Floater.Show",
+     "parameter": "360capture"
+    },
+    {
+     "type": "submenu",
+     "name": "Zoom menu",
+     "label": "Zoom level",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Zoom Out",
+       "label": "Zoom out",
+       "function": "View.ZoomOut",
+       "parameter": "",
+       "shortcut": "control|8"
+      },
+      {
+       "type": "call",
+       "name": "Zoom Default",
+       "label": "Default",
+       "function": "View.ZoomDefault",
+       "parameter": "",
+       "shortcut": "control|9"
+      },
+      {
+       "type": "call",
+       "name": "Zoom In",
+       "label": "Zoom in",
+       "function": "View.ZoomIn",
+       "parameter": "",
+       "shortcut": "control|0"
+      }
+     ]
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Place Profile",
+     "label": "Place profile",
+     "function": "World.PlaceProfile",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "About Land",
+     "label": "About land",
+     "function": "Floater.Show",
+     "parameter": "about_land"
+    },
+    {
+     "type": "call",
+     "name": "RegionEstate",
+     "label": "Region / Estate",
+     "function": "Floater.Show",
+     "parameter": "region_info"
+    },
+    {
+     "type": "call",
+     "name": "Linden Home",
+     "label": "My Linden Home...",
+     "function": "World.LindenHome",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "My Land",
+     "label": "My land holdings...",
+     "function": "Floater.ShowOrBringToFront",
+     "parameter": "land_holdings"
+    },
+    {
+     "type": "call",
+     "name": "Buy Land",
+     "label": "Buy this land",
+     "function": "Land.Buy",
+     "parameter": ""
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "submenu",
+     "name": "LandShow",
+     "label": "Show",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Hide Ban Lines",
+       "label": "Hide Ban Lines",
+       "function": "World.ShowBanLines",
+       "parameter": "0"
+      },
+      {
+       "type": "check",
+       "name": "Show Ban Lines On Collision",
+       "label": "Show Ban Lines On Collision",
+       "function": "World.ShowBanLines",
+       "parameter": "1"
+      },
+      {
+       "type": "check",
+       "name": "Show Ban Lines On Proximity",
+       "label": "Show Ban Lines On Proximity",
+       "function": "World.ShowBanLines",
+       "parameter": "2"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "beacons",
+       "label": "Beacons",
+       "function": "Floater.Toggle",
+       "parameter": "beacons",
+       "shortcut": "control|alt|shift|N"
+      },
+      {
+       "type": "check",
+       "name": "Property Lines",
+       "label": "Property Lines",
+       "function": "ToggleControl",
+       "parameter": "ShowPropertyLines",
+       "shortcut": "control|alt|shift|P"
+      },
+      {
+       "type": "check",
+       "name": "Land Owners",
+       "label": "Land Owners",
+       "function": "ToggleControl",
+       "parameter": "ShowParcelOwners"
+      },
+      {
+       "type": "check",
+       "name": "Coordinates",
+       "label": "Coordinates",
+       "function": "ToggleControl",
+       "parameter": "NavBarShowCoordinates"
+      },
+      {
+       "type": "check",
+       "name": "Parcel Properties",
+       "label": "Parcel Properties",
+       "function": "ToggleControl",
+       "parameter": "NavBarShowParcelProperties"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Show Advanced Menu",
+       "label": "Advanced Menu",
+       "function": "",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "check",
+     "name": "Performance",
+     "label": "Improve graphics speed...",
+     "function": "Floater.Toggle",
+     "parameter": "performance"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "submenu",
+     "name": "Environment",
+     "label": "Environment",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Sunrise",
+       "label": "Sunrise",
+       "function": "World.EnvSettings",
+       "parameter": "sunrise",
+       "shortcut": "control|shift|O"
+      },
+      {
+       "type": "check",
+       "name": "Noon",
+       "label": "Midday",
+       "function": "World.EnvSettings",
+       "parameter": "noon",
+       "shortcut": "control|shift|Y"
+      },
+      {
+       "type": "check",
+       "name": "legacy noon",
+       "label": "Midday (Legacy)",
+       "function": "World.EnvSettings",
+       "parameter": "legacy noon",
+       "shortcut": "control|shift|T"
+      },
+      {
+       "type": "check",
+       "name": "Sunset",
+       "label": "Sunset",
+       "function": "World.EnvSettings",
+       "parameter": "sunset",
+       "shortcut": "control|shift|N"
+      },
+      {
+       "type": "check",
+       "name": "Midnight",
+       "label": "Midnight",
+       "function": "World.EnvSettings",
+       "parameter": "midnight",
+       "shortcut": "control|shift|Z"
+      },
+      {
+       "type": "check",
+       "name": "Use Shared Environment",
+       "label": "Use Shared Environment",
+       "function": "World.EnvSettings",
+       "parameter": "region",
+       "shortcut": "control|shift|X"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Switch to Shared after teleport",
+       "label": "Switch to Shared after teleport",
+       "function": "ToggleControl",
+       "parameter": "SwitchToSharedEnvAfterTeleport"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "call",
+       "name": "my_environs",
+       "label": "My Environments...",
+       "function": "World.EnvSettings",
+       "parameter": "my_environs"
+      },
+      {
+       "type": "call",
+       "name": "adjustment_tool",
+       "label": "Personal Lighting...",
+       "function": "World.EnvSettings",
+       "parameter": "adjust_tool"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "pause_clouds",
+       "label": "Pause Clouds",
+       "function": "World.EnvSettings",
+       "parameter": "pause_clouds"
+      }
+     ]
+    },
+    {
+     "type": "check",
+     "name": "toggle_sound",
+     "label": "Mute/unmute sound",
+     "function": "World.ToggleMasterAudio",
+     "parameter": "",
+     "shortcut": "control|alt|shift|M"
+    }
+   ]
+  },
+  {
+   "name": "BuildTools",
+   "label": "Build",
+   "visible": true,
+   "items": [
+    {
+     "type": "check",
+     "name": "Creator Mode",
+     "label": "Creator Mode",
+     "function": "InRealm.ToggleCreatorMode",
+     "parameter": ""
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "check",
+     "name": "Show Build Tools",
+     "label": "Build",
+     "function": "Build.Toggle",
+     "parameter": "",
+     "shortcut": "control|B"
+    },
+    {
+     "type": "submenu",
+     "name": "Select Tool",
+     "label": "Select Build Tool",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Focus",
+       "label": "Focus Tool",
+       "function": "Tools.SelectTool",
+       "parameter": "focus",
+       "shortcut": "control|1"
+      },
+      {
+       "type": "call",
+       "name": "Move",
+       "label": "Move Tool",
+       "function": "Tools.SelectTool",
+       "parameter": "move",
+       "shortcut": "control|2"
+      },
+      {
+       "type": "call",
+       "name": "Edit",
+       "label": "Edit Tool",
+       "function": "Tools.SelectTool",
+       "parameter": "edit",
+       "shortcut": "control|3"
+      },
+      {
+       "type": "call",
+       "name": "Create",
+       "label": "Create Tool",
+       "function": "Tools.SelectTool",
+       "parameter": "create",
+       "shortcut": "control|4"
+      },
+      {
+       "type": "call",
+       "name": "Land",
+       "label": "Land Tool",
+       "function": "Tools.SelectTool",
+       "parameter": "land",
+       "shortcut": "control|5"
+      }
+     ]
+    },
+    {
+     "type": "call",
+     "name": "Link",
+     "label": "Link",
+     "function": "Tools.Link",
+     "parameter": "",
+     "shortcut": "control|L"
+    },
+    {
+     "type": "call",
+     "name": "Unlink",
+     "label": "Unlink",
+     "function": "Tools.Unlink",
+     "parameter": "",
+     "shortcut": "control|shift|L"
+    },
+    {
+     "type": "check",
+     "name": "Edit Linked Parts",
+     "label": "Edit Linked Parts",
+     "function": "Tools.EditLinkedParts",
+     "parameter": "EditLinkedParts"
+    },
+    {
+     "type": "submenu",
+     "name": "Select Elements",
+     "label": "Select Elements",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Select Next Part or Face",
+       "label": "Select Next Part or Face",
+       "function": "Tools.SelectNextPart",
+       "parameter": "next",
+       "shortcut": "control|."
+      },
+      {
+       "type": "call",
+       "name": "Select Previous Part or Face",
+       "label": "Select Previous Part or Face",
+       "function": "Tools.SelectNextPart",
+       "parameter": "previous",
+       "shortcut": "control|,"
+      },
+      {
+       "type": "call",
+       "name": "Include Next Part or Face",
+       "label": "Include Next Part or Face",
+       "function": "Tools.SelectNextPart",
+       "parameter": "includenext",
+       "shortcut": "control|shift|."
+      },
+      {
+       "type": "call",
+       "name": "Include Previous Part or Face",
+       "label": "Include Previous Part or Face",
+       "function": "Tools.SelectNextPart",
+       "parameter": "includeprevious",
+       "shortcut": "control|shift|,"
+      }
+     ]
+    },
+    {
+     "type": "call",
+     "name": "pathfinding_linkset_menu_item",
+     "label": "Region Objects",
+     "function": "Floater.ToggleOrBringToFront",
+     "parameter": "pathfinding_linksets"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Focus on Selection",
+     "label": "Focus on Selection",
+     "function": "Tools.LookAtSelection",
+     "parameter": "focus",
+     "shortcut": "H"
+    },
+    {
+     "type": "call",
+     "name": "Zoom to Selection",
+     "label": "Zoom to Selection",
+     "function": "Tools.LookAtSelection",
+     "parameter": "zoom",
+     "shortcut": "shift|H"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "submenu",
+     "name": "Object",
+     "label": "Object",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Menu Object Buy",
+       "label": "Buy",
+       "function": "Tools.BuyOrTake",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Menu Object Take",
+       "label": "Take",
+       "function": "Tools.BuyOrTake",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Take Copy",
+       "label": "Take Copy",
+       "function": "Tools.TakeCopy",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Save Object Back to Object Contents",
+       "label": "Save Back to Object Contents",
+       "function": "Tools.SaveToObjectInventory",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Return Object back to Owner",
+       "label": "Return Object",
+       "function": "Object.Return",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "DuplicateObject",
+       "label": "Duplicate",
+       "function": "Object.Duplicate",
+       "parameter": "",
+       "shortcut": "control|D"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Scripts",
+     "label": "Scripts",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Script debug",
+       "label": "Script warnings/errors...",
+       "function": "Floater.ToggleOrBringToFront",
+       "parameter": "script_debug"
+      },
+      {
+       "type": "call",
+       "name": "Mono",
+       "label": "Recompile LSL Scripts (Mono)",
+       "function": "Tools.SelectedScriptAction",
+       "parameter": "compile mono"
+      },
+      {
+       "type": "call",
+       "name": "LSL",
+       "label": "Recompile LSL Scripts (Legacy LSL)",
+       "function": "Tools.SelectedScriptAction",
+       "parameter": "compile lsl"
+      },
+      {
+       "type": "call",
+       "name": "LSL on Luau",
+       "label": "Recompile LSL Scripts (LSL on Lua)",
+       "function": "Tools.SelectedScriptAction",
+       "parameter": "compile lsl-luau"
+      },
+      {
+       "type": "call",
+       "name": "Lua",
+       "label": "Recompile Lua Scripts",
+       "function": "Tools.SelectedScriptAction",
+       "parameter": "compile lua"
+      },
+      {
+       "type": "call",
+       "name": "Reset Scripts",
+       "label": "Reset Scripts",
+       "function": "Tools.SelectedScriptAction",
+       "parameter": "reset"
+      },
+      {
+       "type": "call",
+       "name": "Set Scripts to Running",
+       "label": "Set Scripts to Running",
+       "function": "Tools.SelectedScriptAction",
+       "parameter": "start"
+      },
+      {
+       "type": "call",
+       "name": "Set Scripts to Not Running",
+       "label": "Set Scripts to Not Running",
+       "function": "Tools.SelectedScriptAction",
+       "parameter": "stop"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Script Editor Server",
+       "label": "Script Editor Server",
+       "function": "Tools.ToggleScriptEditorServer",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Pathfinding",
+     "label": "Pathfinding",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "pathfinding_linksets_menu_item",
+       "label": "Region Objects",
+       "function": "Floater.ToggleOrBringToFront",
+       "parameter": "pathfinding_linksets"
+      },
+      {
+       "type": "call",
+       "name": "pathfinding_characters_menu_item",
+       "label": "Characters...",
+       "function": "Floater.ToggleOrBringToFront",
+       "parameter": "pathfinding_characters"
+      },
+      {
+       "type": "call",
+       "name": "pathfinding_console_menu_item",
+       "label": "View / test...",
+       "function": "Floater.ToggleOrBringToFront",
+       "parameter": "pathfinding_console"
+      },
+      {
+       "type": "call",
+       "name": "pathfinding_rebake_navmesh_item",
+       "label": "Rebake region",
+       "function": "Tools.DoPathfindingRebakeRegion",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "submenu",
+     "name": "Options",
+     "label": "Options",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "DebugPermissions",
+       "label": "Show Advanced Permissions",
+       "function": "ToggleControl",
+       "parameter": "DebugPermissions"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Select Only My Objects",
+       "label": "Select Only My Objects",
+       "function": "Tools.SelectOnlyMyObjects",
+       "parameter": "agents"
+      },
+      {
+       "type": "check",
+       "name": "Select Only Movable Objects",
+       "label": "Select Only Movable Objects",
+       "function": "Tools.SelectOnlyMovableObjects",
+       "parameter": "movable"
+      },
+      {
+       "type": "check",
+       "name": "Select Invisible Objects",
+       "label": "Select Invisible Objects",
+       "function": "Tools.SelectInvisibleObjects",
+       "parameter": "invisible"
+      },
+      {
+       "type": "check",
+       "name": "Select Reflection Probes",
+       "label": "Select Reflection Probes",
+       "function": "Tools.SelectReflectionProbes",
+       "parameter": "reflection_probes"
+      },
+      {
+       "type": "check",
+       "name": "Select By Surrounding",
+       "label": "Select By Surrounding",
+       "function": "Tools.SelectBySurrounding",
+       "parameter": ""
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Show Selection Outlines",
+       "label": "Show Selection Outlines",
+       "function": "ToggleControl",
+       "parameter": "RenderHighlightSelections"
+      },
+      {
+       "type": "check",
+       "name": "Show Hidden Selection",
+       "label": "Show Hidden Selection",
+       "function": "Tools.ShowHiddenSelection",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Show Light Radius for Selection",
+       "label": "Show Light Radius for Selection",
+       "function": "Tools.ShowSelectionLightRadius",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Show Reflection Probe Volumes",
+       "label": "Show Reflection Probe Volumes",
+       "function": "ToggleControl",
+       "parameter": "RenderReflectionProbeVolumes"
+      },
+      {
+       "type": "check",
+       "name": "Show Selection Beam",
+       "label": "Show Selection Beam",
+       "function": "ToggleControl",
+       "parameter": "ShowSelectionBeam"
+      },
+      {
+       "type": "check",
+       "name": "Highlight Transparent",
+       "label": "Highlight Transparent",
+       "function": "View.HighlightTransparent",
+       "parameter": "",
+       "shortcut": "control|alt|T"
+      },
+      {
+       "type": "check",
+       "name": "Highlight Transparent Probes",
+       "label": "Highlight Transparent Probes",
+       "function": "View.HighlightTransparentProbe",
+       "parameter": "",
+       "shortcut": "alt|shift|T"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "No Post",
+       "label": "No Post-processing",
+       "function": "ToggleControl",
+       "parameter": "RenderDisablePostProcessing"
+      },
+      {
+       "type": "submenu",
+       "name": "Selection level of detail",
+       "label": "Selection level of detail",
+       "shortcut": "",
+       "items": [
+        {
+         "type": "check",
+         "name": "Default lod setting",
+         "label": "Default",
+         "function": "Tools.SelectionLODMode",
+         "parameter": "default"
+        },
+        {
+         "type": "check",
+         "name": "High lod setting",
+         "label": "High",
+         "function": "Tools.SelectionLODMode",
+         "parameter": "high"
+        },
+        {
+         "type": "check",
+         "name": "Medium lod setting",
+         "label": "Medium",
+         "function": "Tools.SelectionLODMode",
+         "parameter": "medium"
+        },
+        {
+         "type": "check",
+         "name": "Low lod setting",
+         "label": "Low",
+         "function": "Tools.SelectionLODMode",
+         "parameter": "low"
+        },
+        {
+         "type": "check",
+         "name": "Lowest lod setting",
+         "label": "Lowest",
+         "function": "Tools.SelectionLODMode",
+         "parameter": "lowest"
+        }
+       ]
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Snap to Grid",
+       "label": "Snap to Grid",
+       "function": "ToggleControl",
+       "parameter": "SnapEnabled",
+       "shortcut": "G"
+      },
+      {
+       "type": "call",
+       "name": "Snap Object XY to Grid",
+       "label": "Snap Object XY to Grid",
+       "function": "Tools.SnapObjectXY",
+       "parameter": "",
+       "shortcut": "shift|X"
+      },
+      {
+       "type": "call",
+       "name": "Use Selection for Grid",
+       "label": "Use Selection for Grid",
+       "function": "Tools.UseSelectionForGrid",
+       "parameter": "",
+       "shortcut": "shift|G"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "call",
+       "name": "Grid Options",
+       "label": "Grid Options...",
+       "function": "Floater.Toggle",
+       "parameter": "build_options",
+       "shortcut": "control|shift|B"
+      },
+      {
+       "type": "call",
+       "name": "Set default permissions",
+       "label": "Set Default Permissions...",
+       "function": "Floater.ToggleOrBringToFront",
+       "parameter": "perms_default"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Upload",
+     "label": "Upload",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Upload Image",
+       "label": "Image...",
+       "function": "File.UploadImage",
+       "parameter": "",
+       "shortcut": "control|U"
+      },
+      {
+       "type": "call",
+       "name": "Upload Sound",
+       "label": "Sound (L$[COST])...",
+       "function": "File.UploadSound",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Upload Animation",
+       "label": "Animation (L$[COST])...",
+       "function": "File.UploadAnim",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Upload Model",
+       "label": "Model...",
+       "function": "File.UploadModel",
+       "parameter": "",
+       "shortcut": "alt|control|U"
+      },
+      {
+       "type": "call",
+       "name": "Upload Material",
+       "label": "Material...",
+       "function": "File.UploadMaterial",
+       "parameter": ""
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "call",
+       "name": "Bulk Upload Files",
+       "label": "Multiple files...",
+       "function": "File.UploadBulk",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Bulk Upload Folder",
+       "label": "Folder...",
+       "function": "File.UploadBulkFolder",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Undo",
+     "label": "Undo",
+     "function": "",
+     "parameter": "",
+     "shortcut": "control|Z"
+    },
+    {
+     "type": "call",
+     "name": "Redo",
+     "label": "Redo",
+     "function": "",
+     "parameter": "",
+     "shortcut": "control|Y"
+    }
+   ]
+  },
+  {
+   "name": "Help",
+   "label": "Help",
+   "visible": true,
+   "items": [
+    {
+     "type": "call",
+     "name": "Knowledge Base",
+     "label": "Knowledge Base",
+     "function": "Advanced.ShowURL",
+     "parameter": "http://community.secondlife.com/t5/English-Knowledge-Base/Second-Life-User-s-Guide/ta-p/1244857"
+    },
+    {
+     "type": "call",
+     "name": "Wiki",
+     "label": "Wiki",
+     "function": "Advanced.ShowURL",
+     "parameter": "http://wiki.secondlife.com"
+    },
+    {
+     "type": "call",
+     "name": "Community Forums",
+     "label": "Community Forums",
+     "function": "Advanced.ShowURL",
+     "parameter": "http://community.secondlife.com/t5/Forums/ct-p/Forums"
+    },
+    {
+     "type": "call",
+     "name": "Support portal",
+     "label": "Support portal",
+     "function": "Advanced.ShowURL",
+     "parameter": "https://support.secondlife.com/"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Second Life Blogs",
+     "label": "[SECOND_LIFE] Blogs",
+     "function": "Advanced.ShowURL",
+     "parameter": "https://community.secondlife.com/news/"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Report Abuse",
+     "label": "Report Abuse",
+     "function": "ReportAbuse",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Report Bug",
+     "label": "Report Bug",
+     "function": "Advanced.ReportBug",
+     "parameter": ""
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Bumps, Pushes &amp; Hits",
+     "label": "Bumps, Pushes & Hits",
+     "function": "Floater.Show",
+     "parameter": "bumps"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "About Second Life",
+     "label": "About [APP_NAME]",
+     "function": "Floater.Show",
+     "parameter": "sl_about"
+    }
+   ]
+  },
+  {
+   "name": "Advanced",
+   "label": "Advanced",
+   "visible": false,
+   "items": [
+    {
+     "type": "call",
+     "name": "Rebake Texture",
+     "label": "Rebake Textures",
+     "function": "Advanced.RebakeTextures",
+     "parameter": "",
+     "shortcut": "control|alt|R"
+    },
+    {
+     "type": "call",
+     "name": "Set UI Size to Default",
+     "label": "Set UI Size to Default",
+     "function": "View.DefaultUISize",
+     "parameter": "",
+     "shortcut": "control|alt|shift|R"
+    },
+    {
+     "type": "call",
+     "name": "Set Window Size...",
+     "label": "Set Window Size...",
+     "function": "Floater.Show",
+     "parameter": "window_size"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "check",
+     "name": "Limit Select Distance",
+     "label": "Limit Select Distance",
+     "function": "ToggleControl",
+     "parameter": "LimitSelectDistance"
+    },
+    {
+     "type": "check",
+     "name": "Disable Camera Distance",
+     "label": "Disable Camera Constraints",
+     "function": "ToggleControl",
+     "parameter": "DisableCameraConstraints"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "check",
+     "name": "HighResSnapshot",
+     "label": "High-res Snapshot",
+     "function": "ToggleControl",
+     "parameter": "HighResSnapshot"
+    },
+    {
+     "type": "check",
+     "name": "QuietSnapshotsToDisk",
+     "label": "Quiet Snapshots to Disk",
+     "function": "ToggleControl",
+     "parameter": "QuietSnapshotsToDisk"
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "submenu",
+     "name": "Performance Tools",
+     "label": "Performance Tools",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Lag Meter",
+       "label": "Lag Meter",
+       "function": "Floater.Show",
+       "parameter": "lagmeter"
+      },
+      {
+       "type": "check",
+       "name": "Statistics Bar",
+       "label": "Statistics Bar",
+       "function": "Floater.Toggle",
+       "parameter": "stats",
+       "shortcut": "control|shift|1"
+      },
+      {
+       "type": "call",
+       "name": "Scene Load Statistics",
+       "label": "Scene Load Statistics",
+       "function": "",
+       "parameter": "",
+       "shortcut": "control|shift|2"
+      },
+      {
+       "type": "check",
+       "name": "Avatar Draw Info",
+       "label": "Show avatar complexity information",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "avatardrawinfo"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Highlighting and Visibility",
+     "label": "Highlighting and Visibility",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Cheesy Beacon",
+       "label": "Cheesy Beacon",
+       "function": "ToggleControl",
+       "parameter": "CheesyBeacon"
+      },
+      {
+       "type": "check",
+       "name": "Hide Particles",
+       "label": "Hide Particles",
+       "function": "View.ToggleRenderType",
+       "parameter": "hideparticles",
+       "shortcut": "control|alt|shift|="
+      },
+      {
+       "type": "check",
+       "name": "Hide Selected",
+       "label": "Hide Selected",
+       "function": "ToggleControl",
+       "parameter": "HideSelectedObjects"
+      },
+      {
+       "type": "check",
+       "name": "ShowCrosshairs",
+       "label": "Show Mouselook Crosshairs",
+       "function": "ToggleControl",
+       "parameter": "ShowCrosshairs"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Rendering Types",
+     "label": "Rendering Types",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Rendering Type Simple",
+       "label": "Simple",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "simple",
+       "shortcut": "control|alt|shift|1"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Materials",
+       "label": "Materials",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "materials"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Alpha Mask",
+       "label": "Alpha Mask",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "alpha_mask"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Fullbright Alpha Mask",
+       "label": "Fullbright Alpha Mask",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "fullbright_alpha_mask"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Glow",
+       "label": "Glow",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "glow"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Fullbright",
+       "label": "Fullbright",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "fullbright"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Alpha",
+       "label": "Alpha",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "alpha",
+       "shortcut": "control|alt|shift|2"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Tree",
+       "label": "Tree",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "tree",
+       "shortcut": "control|alt|shift|3"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Character",
+       "label": "Avatars",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "character",
+       "shortcut": "control|alt|shift|4"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Control Avatar",
+       "label": "Animeshes",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "controlAV"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Surface Patch",
+       "label": "Surface Patch",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "surfacePatch",
+       "shortcut": "control|alt|shift|5"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Sky",
+       "label": "Sky",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "sky",
+       "shortcut": "control|alt|shift|6"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Water",
+       "label": "Water",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "water",
+       "shortcut": "control|alt|shift|7"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Volume",
+       "label": "Volume",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "volume",
+       "shortcut": "control|alt|shift|9"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Grass",
+       "label": "Grass",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "grass",
+       "shortcut": "control|alt|shift|0"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Clouds",
+       "label": "Clouds",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "clouds",
+       "shortcut": "control|alt|shift|-"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Particles",
+       "label": "Particles",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "particles",
+       "shortcut": "control|alt|shift|="
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type Bump",
+       "label": "Bump",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "bump",
+       "shortcut": "control|alt|shift|\\"
+      },
+      {
+       "type": "check",
+       "name": "Rendering Type PBR",
+       "label": "PBR",
+       "function": "Advanced.ToggleRenderType",
+       "parameter": "pbr"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Rendering Features",
+     "label": "Rendering Features",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "ToggleUI",
+       "label": "UI",
+       "function": "Advanced.ToggleFeature",
+       "parameter": "ui",
+       "shortcut": "control|alt|F1"
+      },
+      {
+       "type": "check",
+       "name": "Selected",
+       "label": "Selected",
+       "function": "Advanced.ToggleFeature",
+       "parameter": "selected",
+       "shortcut": "control|alt|F2"
+      },
+      {
+       "type": "check",
+       "name": "Highlighted",
+       "label": "Highlighted",
+       "function": "Advanced.ToggleFeature",
+       "parameter": "highlighted",
+       "shortcut": "control|alt|F3"
+      },
+      {
+       "type": "check",
+       "name": "Dynamic Textures",
+       "label": "Dynamic Textures",
+       "function": "Advanced.ToggleFeature",
+       "parameter": "dynamic textures",
+       "shortcut": "control|alt|F4"
+      },
+      {
+       "type": "check",
+       "name": "Foot Shadows",
+       "label": "Foot Shadows",
+       "function": "Advanced.ToggleFeature",
+       "parameter": "foot shadows",
+       "shortcut": "control|alt|F5"
+      },
+      {
+       "type": "check",
+       "name": "Fog",
+       "label": "Fog",
+       "function": "Advanced.ToggleFeature",
+       "parameter": "fog",
+       "shortcut": "control|alt|F6"
+      },
+      {
+       "type": "check",
+       "name": "Test FRInfo",
+       "label": "Test FRInfo",
+       "function": "Advanced.ToggleFeature",
+       "parameter": "fr info",
+       "shortcut": "control|alt|F8"
+      },
+      {
+       "type": "check",
+       "name": "Flexible Objects",
+       "label": "Flexible Objects",
+       "function": "Advanced.ToggleFeature",
+       "parameter": "flexible",
+       "shortcut": "control|alt|F9"
+      }
+     ]
+    },
+    {
+     "type": "check",
+     "name": "Use Plugin Read Thread",
+     "label": "Use Plugin Read Thread",
+     "function": "ToggleControl",
+     "parameter": "PluginUseReadThread"
+    },
+    {
+     "type": "call",
+     "name": "ClearGroupCache",
+     "label": "Clear Group Cache",
+     "function": "Advanced.ClearGroupCache",
+     "parameter": "ClearGroupCache"
+    },
+    {
+     "type": "check",
+     "name": "Mouse Smoothing",
+     "label": "Mouse Smoothing",
+     "function": "ToggleControl",
+     "parameter": "MouseSmooth"
+    },
+    {
+     "type": "call",
+     "name": "Release Keys",
+     "label": "Release Keys",
+     "function": "Tools.ReleaseKeys",
+     "parameter": ""
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Debug Settings",
+     "label": "Show Debug Settings",
+     "function": "Advanced.ShowDebugSettings",
+     "parameter": "all"
+    },
+    {
+     "type": "check",
+     "name": "Debug Mode",
+     "label": "Show Develop Menu",
+     "function": "ToggleControl",
+     "parameter": "QAMode",
+     "shortcut": "control|alt|Q"
+    }
+   ]
+  },
+  {
+   "name": "Develop",
+   "label": "Develop",
+   "visible": false,
+   "items": [
+    {
+     "type": "submenu",
+     "name": "Consoles",
+     "label": "Consoles",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Texture Console",
+       "label": "Texture Console",
+       "function": "Advanced.ToggleConsole",
+       "parameter": "texture",
+       "shortcut": "control|shift|3"
+      },
+      {
+       "type": "check",
+       "name": "Debug Console",
+       "label": "Debug Console",
+       "function": "Advanced.ToggleConsole",
+       "parameter": "debug",
+       "shortcut": "control|shift|4"
+      },
+      {
+       "type": "call",
+       "name": "Notifications",
+       "label": "Notifications Console",
+       "function": "Floater.Toggle",
+       "parameter": "notifications_console",
+       "shortcut": "control|shift|5"
+      },
+      {
+       "type": "check",
+       "name": "Region Debug Console",
+       "label": "Region Debug Console",
+       "function": "Floater.Toggle",
+       "parameter": "region_debug_console",
+       "shortcut": "control|shift|`"
+      },
+      {
+       "type": "check",
+       "name": "Fast Timers",
+       "label": "Fast Timers",
+       "function": "Advanced.ToggleConsole",
+       "parameter": "fast timers",
+       "shortcut": "control|shift|9"
+      },
+      {
+       "type": "check",
+       "name": "Scene Statistics",
+       "label": "Scene Statistics",
+       "function": "Advanced.ToggleConsole",
+       "parameter": "scene view"
+      },
+      {
+       "type": "check",
+       "name": "Scene Loading Monitor",
+       "label": "Scene Loading Monitor",
+       "function": "Advanced.ToggleConsole",
+       "parameter": "scene monitor"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "call",
+       "name": "Region Info to Debug Console",
+       "label": "Region Info to Debug Console",
+       "function": "Advanced.DumpInfoToConsole",
+       "parameter": "region"
+      },
+      {
+       "type": "call",
+       "name": "Group Info to Debug Console",
+       "label": "Group Info to Debug Console",
+       "function": "Advanced.DumpInfoToConsole",
+       "parameter": "group"
+      },
+      {
+       "type": "call",
+       "name": "Capabilities Info to Debug Console",
+       "label": "Capabilities Info to Debug Console",
+       "function": "Advanced.DumpInfoToConsole",
+       "parameter": "capabilities"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Camera",
+       "label": "Camera",
+       "function": "Advanced.ToggleHUDInfo",
+       "parameter": "camera"
+      },
+      {
+       "type": "check",
+       "name": "Wind",
+       "label": "Wind",
+       "function": "Advanced.ToggleHUDInfo",
+       "parameter": "wind"
+      },
+      {
+       "type": "check",
+       "name": "FOV",
+       "label": "FOV",
+       "function": "Advanced.ToggleHUDInfo",
+       "parameter": "fov"
+      },
+      {
+       "type": "check",
+       "name": "Badge",
+       "label": "Badge",
+       "function": "Advanced.ToggleHUDInfo",
+       "parameter": "badge",
+       "shortcut": "alt|control|shift|h"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Display Info",
+     "label": "Show Info",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Show Time",
+       "label": "Show Time",
+       "function": "ToggleControl",
+       "parameter": "DebugShowTime"
+      },
+      {
+       "type": "check",
+       "name": "Show Upload Cost",
+       "label": "Show Upload Cost",
+       "function": "ToggleControl",
+       "parameter": "DebugShowUploadCost"
+      },
+      {
+       "type": "check",
+       "name": "Show Render Info",
+       "label": "Show Render Info",
+       "function": "ToggleControl",
+       "parameter": "DebugShowRenderInfo"
+      },
+      {
+       "type": "check",
+       "name": "Show Avatar Render Info",
+       "label": "Show Avatar Render Info",
+       "function": "ToggleControl",
+       "parameter": "DebugShowAvatarRenderInfo"
+      },
+      {
+       "type": "check",
+       "name": "Show Texture Info",
+       "label": "Show Texture Info",
+       "function": "ToggleControl",
+       "parameter": "DebugShowTextureInfo"
+      },
+      {
+       "type": "check",
+       "name": "Show Matrices",
+       "label": "Show Matrices",
+       "function": "ToggleControl",
+       "parameter": "DebugShowRenderMatrices"
+      },
+      {
+       "type": "check",
+       "name": "Show Color Under Cursor",
+       "label": "Show Color Under Cursor",
+       "function": "ToggleControl",
+       "parameter": "DebugShowColor"
+      },
+      {
+       "type": "check",
+       "name": "Show Memory",
+       "label": "Show Memory",
+       "function": "ToggleControl",
+       "parameter": "DebugShowMemory"
+      },
+      {
+       "type": "check",
+       "name": "Show Game Controller State",
+       "label": "Show Game Controller State",
+       "function": "ToggleControl",
+       "parameter": "DebugShowControllerState"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Show Updates",
+       "label": "Show Updates to Objects",
+       "function": "Advanced.ToggleShowObjectUpdates",
+       "parameter": "",
+       "shortcut": "control|alt|shift|U"
+      }
+     ]
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "submenu",
+     "name": "Force Errors",
+     "label": "Force an Error",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Force Breakpoint",
+       "label": "Force Breakpoint",
+       "function": "Advanced.ForceErrorBreakpoint",
+       "parameter": "",
+       "shortcut": "control|alt|shift|B"
+      },
+      {
+       "type": "call",
+       "name": "Force LLError And Crash",
+       "label": "Force LLError And Crash",
+       "function": "Advanced.ForceErrorLlerror",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force LLError Message And Crash",
+       "label": "Force LLError, Message And Crash",
+       "function": "Advanced.ForceErrorLlerrorMsg",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force Bad Memory Access",
+       "label": "Force Bad Memory Access",
+       "function": "Advanced.ForceErrorBadMemoryAccess",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force Bad Memory Access in Coroutine",
+       "label": "Force Bad Memory Access in Coroutine",
+       "function": "Advanced.ForceErrorBadMemoryAccessCoro",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force Infinite Loop",
+       "label": "Force Infinite Loop",
+       "function": "Advanced.ForceErrorInfiniteLoop",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force Driver Carsh",
+       "label": "Force Driver Crash",
+       "function": "Advanced.ForceErrorDriverCrash",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force Software Exception",
+       "label": "Force Software Exception",
+       "function": "Advanced.ForceErrorSoftwareException",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force OS Exception",
+       "label": "Force OS Exception",
+       "function": "Advanced.ForceErrorOSException",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force a Crash in a Coroutine",
+       "label": "Force a Crash in a Coroutine",
+       "function": "Advanced.ForceErrorCoroutineCrash",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force a Crash in a Coroprocedure",
+       "label": "Force a Crash in a Coroprocedure",
+       "function": "Advanced.ForceErrorCoroprocedureCrash",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force a Crash in a Work Queue",
+       "label": "Force a Crash in a Work Queue",
+       "function": "Advanced.ForceErrorWorkQueueCrash",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force an LLError Crash in a Thread",
+       "label": "Force an LLError Crash in a Thread",
+       "function": "Advanced.ForceErrorThreadCrash",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force an Exception Crash in a Thread",
+       "label": "Force an Exception Crash in a Thread",
+       "function": "Advanced.ForceExceptionThreadCrash",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force Disconnect Viewer",
+       "label": "Force Disconnect Viewer",
+       "function": "Advanced.ForceErrorDisconnectViewer",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Memory Leaking Simulation",
+       "label": "Simulate a Memory Leak",
+       "function": "Floater.Show",
+       "parameter": "mem_leaking"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "GLTF",
+     "label": "GLTF",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Open...",
+       "label": "Open...",
+       "function": "Advanced.ClickGLTFOpen",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Save As...",
+       "label": "Save As...",
+       "function": "Advanced.ClickGLTFSaveAs",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Upload...",
+       "label": "Upload...",
+       "function": "Advanced.ClickGLTFUpload",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Edit...",
+       "label": "Edit...",
+       "function": "Advanced.ClickGLTFEdit",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Video",
+     "label": "Video",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "1080x1920",
+       "label": "1080x1920",
+       "function": "Advanced.ClickResizeWindow",
+       "parameter": "1080x1920"
+      },
+      {
+       "type": "call",
+       "name": "1920x1080",
+       "label": "1920x1080",
+       "function": "Advanced.ClickResizeWindow",
+       "parameter": "1920x1080"
+      },
+      {
+       "type": "call",
+       "name": "1280x720",
+       "label": "1280x720",
+       "function": "Advanced.ClickResizeWindow",
+       "parameter": "1280x720"
+      },
+      {
+       "type": "call",
+       "name": "720x1280",
+       "label": "720x1280",
+       "function": "Advanced.ClickResizeWindow",
+       "parameter": "720x1280"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Render Tests",
+     "label": "Render Tests",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Camera Offset",
+       "label": "Camera Offset",
+       "function": "ToggleControl",
+       "parameter": "CameraOffset"
+      },
+      {
+       "type": "check",
+       "name": "Randomize Framerate",
+       "label": "Randomize Framerate",
+       "function": "Advanced.ToggleRandomizeFramerate",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Periodic Slow Frame",
+       "label": "Periodic Slow Frame",
+       "function": "Advanced.TogglePeriodicSlowFrame",
+       "parameter": "points"
+      },
+      {
+       "type": "call",
+       "name": "Frame Profile",
+       "label": "Frame Profile",
+       "function": "Advanced.ClickRenderProfile",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Benchmark",
+       "label": "Benchmark",
+       "function": "Advanced.ClickRenderBenchmark",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "HDRI Preview",
+       "label": "HDRI Preview",
+       "function": "Advanced.ClickHDRIPreview",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Render Metadata",
+     "label": "Render Metadata",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Bounding Boxes",
+       "label": "Bounding Boxes",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "bboxes"
+      },
+      {
+       "type": "check",
+       "name": "Normals",
+       "label": "Normals",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "normals"
+      },
+      {
+       "type": "check",
+       "name": "Octree",
+       "label": "Octree",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "octree"
+      },
+      {
+       "type": "check",
+       "name": "GLTF Nodes",
+       "label": "GLTF Nodes",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "nodes"
+      },
+      {
+       "type": "check",
+       "name": "Shadow Frusta",
+       "label": "Shadow Frusta",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "shadow frusta"
+      },
+      {
+       "type": "check",
+       "name": "Physics Shapes",
+       "label": "Physics Shapes",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "physics shapes"
+      },
+      {
+       "type": "check",
+       "name": "Occlusion",
+       "label": "Occlusion",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "occlusion"
+      },
+      {
+       "type": "check",
+       "name": "Render Batches",
+       "label": "Render Batches",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "render batches"
+      },
+      {
+       "type": "check",
+       "name": "Update Type",
+       "label": "Update Type",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "update type"
+      },
+      {
+       "type": "check",
+       "name": "Texture Anim",
+       "label": "Texture Anim",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "texture anim"
+      },
+      {
+       "type": "check",
+       "name": "Texture Priority",
+       "label": "Texture Priority",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "texture priority"
+      },
+      {
+       "type": "check",
+       "name": "Texture Area",
+       "label": "Texture Area",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "texture area"
+      },
+      {
+       "type": "check",
+       "name": "Face Area",
+       "label": "Face Area",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "face area"
+      },
+      {
+       "type": "check",
+       "name": "LOD Info",
+       "label": "LOD Info",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "lod info"
+      },
+      {
+       "type": "check",
+       "name": "Triangle Count",
+       "label": "Triangle Count",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "triangle count"
+      },
+      {
+       "type": "check",
+       "name": "Lights",
+       "label": "Lights",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "lights"
+      },
+      {
+       "type": "check",
+       "name": "Reflection Probes",
+       "label": "Reflection Probes",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "reflection probes"
+      },
+      {
+       "type": "check",
+       "name": "Probe Updates",
+       "label": "Probe Updates",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "probe updates"
+      },
+      {
+       "type": "check",
+       "name": "Particles",
+       "label": "Particles",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "particles"
+      },
+      {
+       "type": "check",
+       "name": "Collision Skeleton",
+       "label": "Collision Skeleton",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "collision skeleton"
+      },
+      {
+       "type": "check",
+       "name": "Joints",
+       "label": "Joints",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "joints"
+      },
+      {
+       "type": "check",
+       "name": "Raycast",
+       "label": "Raycast",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "raycast"
+      },
+      {
+       "type": "check",
+       "name": "Wind Vectors",
+       "label": "Wind Vectors",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "wind vectors"
+      },
+      {
+       "type": "check",
+       "name": "Sculpt",
+       "label": "Sculpt",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "sculpt"
+      },
+      {
+       "type": "submenu",
+       "name": "Texture Density",
+       "label": "Texture Density",
+       "shortcut": "",
+       "items": [
+        {
+         "type": "check",
+         "name": "None",
+         "label": "None",
+         "function": "Advanced.SetDisplayTextureDensity",
+         "parameter": "none"
+        },
+        {
+         "type": "check",
+         "name": "Current",
+         "label": "Current",
+         "function": "Advanced.SetDisplayTextureDensity",
+         "parameter": "current"
+        },
+        {
+         "type": "check",
+         "name": "Desired",
+         "label": "Desired",
+         "function": "Advanced.SetDisplayTextureDensity",
+         "parameter": "desired"
+        },
+        {
+         "type": "check",
+         "name": "Full",
+         "label": "Full",
+         "function": "Advanced.SetDisplayTextureDensity",
+         "parameter": "full"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Rendering",
+     "label": "Rendering",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Axes",
+       "label": "Axes",
+       "function": "ToggleControl",
+       "parameter": "ShowAxes"
+      },
+      {
+       "type": "check",
+       "name": "Tangent Basis",
+       "label": "Tangent Basis",
+       "function": "ToggleControl",
+       "parameter": "ShowTangentBasis"
+      },
+      {
+       "type": "call",
+       "name": "Selected Texture Info Basis",
+       "label": "Selected Texture Info Basis",
+       "function": "Advanced.SelectedTextureInfo",
+       "parameter": "",
+       "shortcut": "control|alt|shift|T"
+      },
+      {
+       "type": "call",
+       "name": "Selected Material Info",
+       "label": "Selected Material Info",
+       "function": "Advanced.SelectedMaterialInfo",
+       "parameter": "",
+       "shortcut": "control|alt|shift|M"
+      },
+      {
+       "type": "check",
+       "name": "Wireframe",
+       "label": "Wireframe",
+       "function": "Advanced.ToggleWireframe",
+       "parameter": "",
+       "shortcut": "control|shift|R"
+      },
+      {
+       "type": "check",
+       "name": "Object-Object Occlusion",
+       "label": "Object-Object Occlusion",
+       "function": "ToggleControl",
+       "parameter": "UseOcclusion"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Shadows from Sun/Moon/Projectors",
+       "label": "   Shadows from Sun/Moon/Projectors",
+       "function": "Advanced.ClickRenderShadowOption",
+       "parameter": "RenderShadowDetail"
+      },
+      {
+       "type": "check",
+       "name": "SSAO and Shadow Smoothing",
+       "label": "   SSAO and Shadow Smoothing",
+       "function": "ToggleControl",
+       "parameter": "RenderDeferredSSAO"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Debug GL",
+       "label": "Start Debug GL on next run",
+       "function": "ToggleControl",
+       "parameter": "RenderDebugGLSession"
+      },
+      {
+       "type": "check",
+       "name": "Debug Pipeline",
+       "label": "Debug Pipeline",
+       "function": "ToggleControl",
+       "parameter": "RenderDebugPipeline"
+      },
+      {
+       "type": "check",
+       "name": "Automatic Alpha Masks (deferred)",
+       "label": "Automatic Alpha Masks (deferred)",
+       "function": "ToggleControl",
+       "parameter": "RenderAutoMaskAlphaDeferred"
+      },
+      {
+       "type": "check",
+       "name": "Automatic Alpha Masks (non-deferred)",
+       "label": "Automatic Alpha Masks (non-deferred)",
+       "function": "ToggleControl",
+       "parameter": "RenderAutoMaskAlphaNonDeferred"
+      },
+      {
+       "type": "check",
+       "name": "Animation Textures",
+       "label": "Animation Textures",
+       "function": "ToggleControl",
+       "parameter": "AnimateTextures"
+      },
+      {
+       "type": "check",
+       "name": "Disable Textures",
+       "label": "Disable Textures",
+       "function": "ToggleControl",
+       "parameter": "TextureDisable"
+      },
+      {
+       "type": "check",
+       "name": "Rull Res Textures",
+       "label": "Full Res Textures",
+       "function": "ToggleControl",
+       "parameter": "TextureLoadFullRes"
+      },
+      {
+       "type": "check",
+       "name": "Render Attached Lights",
+       "label": "Render Attached Lights",
+       "function": "Advanced.HandleAttachedLightParticles",
+       "parameter": "RenderAttachedLights"
+      },
+      {
+       "type": "check",
+       "name": "Render Attached Particles",
+       "label": "Render Attached Particles",
+       "function": "Advanced.HandleAttachedLightParticles",
+       "parameter": "RenderAttachedParticles"
+      },
+      {
+       "type": "check",
+       "name": "Render Avatar Cloth",
+       "label": "Render Avatar Cloth",
+       "function": "ToggleControl",
+       "parameter": "RenderAvatarCloth"
+      },
+      {
+       "type": "check",
+       "name": "Collect Font Vertex Buffers",
+       "label": "Collect Font Vertex Buffers",
+       "function": "ToggleControl",
+       "parameter": "CollectFontVertexBuffers"
+      },
+      {
+       "type": "check",
+       "name": "Collect UI Image Vertex Buffers",
+       "label": "Collect UI Image Vertex Buffers",
+       "function": "ToggleControl",
+       "parameter": "CollectUIImageVertexBuffers"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Enable Shader Cache",
+       "label": "Enable Shader Cache",
+       "function": "ToggleShaderControl",
+       "parameter": "RenderShaderCacheEnabled"
+      },
+      {
+       "type": "call",
+       "name": "Shader Cache Clear",
+       "label": "Clear Shader Cache",
+       "function": "Advanced.ClearShaderCache",
+       "parameter": ""
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "call",
+       "name": "Cache Clear",
+       "label": "Clear Cache Immediately",
+       "function": "Develop.ClearCache",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Network",
+     "label": "Network",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "AgentPause",
+       "label": "Pause Agent",
+       "function": "ToggleControl",
+       "parameter": "AgentPause"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "call",
+       "name": "Enable Message Log",
+       "label": "Enable Message Log",
+       "function": "Advanced.EnableMessageLog",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Disable Message Log",
+       "label": "Disable Message Log",
+       "function": "Advanced.DisableMessageLog",
+       "parameter": ""
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Velocity Interpolate Objects",
+       "label": "Velocity Interpolate Objects",
+       "function": "ToggleControl",
+       "parameter": "VelocityInterpolate"
+      },
+      {
+       "type": "check",
+       "name": "Ping Interpolate Object Positions",
+       "label": "Ping Interpolate Object Positions",
+       "function": "ToggleControl",
+       "parameter": "PingInterpolate"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "call",
+       "name": "Drop a Packet",
+       "label": "Drop a Packet",
+       "function": "Advanced.DropPacket",
+       "parameter": "",
+       "shortcut": "control|alt|L"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Cache",
+     "label": "Cache",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Purge Disk Cache",
+       "label": "Purge Disk Cache",
+       "function": "Advanced.PurgeDiskCache",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "call",
+     "name": "Dump Scripted Camera",
+     "label": "Dump Scripted Camera",
+     "function": "Advanced.DumpScriptedCamera",
+     "parameter": ""
+    },
+    {
+     "type": "submenu",
+     "name": "Recorder",
+     "label": "Recorder",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Start Playback",
+       "label": "Start Playback",
+       "function": "Advanced.AgentPilot",
+       "parameter": "start playback"
+      },
+      {
+       "type": "call",
+       "name": "Stop Playback",
+       "label": "Stop Playback",
+       "function": "Advanced.AgentPilot",
+       "parameter": "stop playback"
+      },
+      {
+       "type": "check",
+       "name": "Loop Playback",
+       "label": "Loop Playback",
+       "function": "Advanced.ToggleAgentPilotLoop",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Start Record",
+       "label": "Start Record",
+       "function": "Advanced.AgentPilot",
+       "parameter": "start record"
+      },
+      {
+       "type": "call",
+       "name": "Stop Record",
+       "label": "Stop Record",
+       "function": "Advanced.AgentPilot",
+       "parameter": "stop record"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "DevelopWorld",
+     "label": "World",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Sim Sun Override",
+       "label": "Sim Sun Override",
+       "function": "ToggleControl",
+       "parameter": "SkyOverrideSimSunPosition"
+      },
+      {
+       "type": "check",
+       "name": "Fixed Weather",
+       "label": "Fixed Weather",
+       "function": "ToggleControl",
+       "parameter": "FixedWeather"
+      },
+      {
+       "type": "call",
+       "name": "Dump Region Object Cache",
+       "label": "Dump Region Object Cache",
+       "function": "Advanced.DumpRegionObjectCache",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Stats Recorder File",
+       "label": "Record Stats to File",
+       "function": "Advanced.ToggleStatsRecorder",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Interest List: 360 Mode",
+       "label": "Interest Lists 360 Mode",
+       "function": "Advanced.ToggleInterestList360Mode",
+       "parameter": "",
+       "shortcut": "alt|shift|I"
+      },
+      {
+       "type": "call",
+       "name": "Reset Interest Lists",
+       "label": "Reset Interest Lists",
+       "function": "Advanced.ResetInterestLists",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "DevelopTerrain",
+     "label": "Terrain",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Rebuild Terrain",
+       "label": "Rebuild Terrain",
+       "function": "Advanced.RebuildTerrain",
+       "parameter": ""
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "call",
+       "name": "Create Local Paintmap",
+       "label": "Create Local Paintmap",
+       "function": "Advanced.TerrainCreateLocalPaintMap",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Delete Local Paintmap",
+       "label": "Delete Local Paintmap",
+       "function": "Advanced.TerrainDeleteLocalPaintMap",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "UI",
+     "label": "UI",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Media Browser",
+       "label": "Media Browser",
+       "function": "Advanced.WebContentTest",
+       "parameter": "http://duckduckgo.com",
+       "shortcut": "control|alt|shift|Z"
+      },
+      {
+       "type": "call",
+       "name": "Inventory Thumbnails Helper",
+       "label": "Inventory Thumbnails Helper",
+       "function": "Floater.Show",
+       "parameter": "inventory_thumbnails_helper",
+       "shortcut": "control|alt|shift|X"
+      },
+      {
+       "type": "call",
+       "name": "FB Connect Test",
+       "label": "FB Connect Test",
+       "function": "Advanced.WebContentTest",
+       "parameter": "https://cryptic-ridge-1632.herokuapp.com/"
+      },
+      {
+       "type": "call",
+       "name": "Dump Fonts",
+       "label": "Dump Fonts",
+       "function": "Develop.Fonts.Dump",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Dump Font Textures",
+       "label": "Dump Font Textures",
+       "function": "Develop.Fonts.DumpTextures",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Dump SelectMgr",
+       "label": "Dump SelectMgr",
+       "function": "Advanced.DumpSelectMgr",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Dump Inventory",
+       "label": "Dump Inventory",
+       "function": "Advanced.DumpInventory",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Dump Timers",
+       "label": "Dump Timers",
+       "function": "Advanced.DumpTimers",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Dump Focus Holder",
+       "label": "Dump Focus Holder",
+       "function": "Advanced.DumpFocusHolder",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Print Selected Object Info",
+       "label": "Print Selected Object Info",
+       "function": "Advanced.PrintSelectedObjectInfo",
+       "parameter": "",
+       "shortcut": "control|shift|P"
+      },
+      {
+       "type": "call",
+       "name": "Print Agent Info",
+       "label": "Print Agent Info",
+       "function": "Advanced.PrintAgentInfo",
+       "parameter": "",
+       "shortcut": "shift|P"
+      },
+      {
+       "type": "separator"
+      },
+      {
+       "type": "check",
+       "name": "Debug SelectMgr",
+       "label": "Debug SelectMgr",
+       "function": "ToggleControl",
+       "parameter": "DebugSelectMgr"
+      },
+      {
+       "type": "check",
+       "name": "Debug Clicks",
+       "label": "Debug Clicks",
+       "function": "Advanced.ToggleDebugClicks",
+       "parameter": "DebugClicks"
+      },
+      {
+       "type": "check",
+       "name": "Debug Views",
+       "label": "Debug Views",
+       "function": "Advanced.ToggleDebugViews",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug Unicode",
+       "label": "Debug Unicode",
+       "function": "Advanced.ToggleDebugUnicode",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug Camera Controls",
+       "label": "Debug Camera Controls",
+       "function": "Advanced.ToggleDebugCamera",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug Name Tooltips",
+       "label": "Debug Name Tooltips",
+       "function": "Advanced.ToggleXUINameTooltips",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug Mouse Events",
+       "label": "Debug Mouse Events",
+       "function": "Advanced.ToggleDebugMouseEvents",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug Keys",
+       "label": "Debug Keys",
+       "function": "Advanced.ToggleDebugKeys",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug WindowProc",
+       "label": "Debug WindowProc",
+       "function": "Advanced.ToggleDebugWindowProc",
+       "parameter": "DebugWindowProc"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "XUI",
+     "label": "XUI",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Color Settings",
+       "label": "Show Color settings",
+       "function": "Floater.Toggle",
+       "parameter": "settings_color"
+      },
+      {
+       "type": "call",
+       "name": "Reload Color Settings",
+       "label": "Reload Color Settings",
+       "function": "Advanced.ReloadColorSettings",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Show Font Test",
+       "label": "Show Font Test",
+       "function": "Floater.Show",
+       "parameter": "font_test"
+      },
+      {
+       "type": "call",
+       "name": "Show SLapps Test",
+       "label": "Show SLapps Test",
+       "function": "Floater.Show",
+       "parameter": "slapp_test"
+      },
+      {
+       "type": "check",
+       "name": "Show XUI Names",
+       "label": "Show XUI Names",
+       "function": "Advanced.ToggleXUINames",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Send Test IMs",
+       "label": "Send Test IMs",
+       "function": "Advanced.SendTestIMs",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Flush Names Caches",
+       "label": "Flush Names Caches",
+       "function": "Advanced.FlushNameCaches",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Character",
+     "label": "Avatar",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "submenu",
+       "name": "Grab Baked Texture",
+       "label": "Grab Baked Texture",
+       "shortcut": "",
+       "items": [
+        {
+         "type": "call",
+         "name": "Grab Iris",
+         "label": "Iris",
+         "function": "Advanced.GrabBakedTexture",
+         "parameter": "iris"
+        },
+        {
+         "type": "call",
+         "name": "Grab Head",
+         "label": "Head",
+         "function": "Advanced.GrabBakedTexture",
+         "parameter": "head"
+        },
+        {
+         "type": "call",
+         "name": "Grab Upper Body",
+         "label": "Upper Body",
+         "function": "Advanced.GrabBakedTexture",
+         "parameter": "upper"
+        },
+        {
+         "type": "call",
+         "name": "Grab Lower Body",
+         "label": "Lower Body",
+         "function": "Advanced.GrabBakedTexture",
+         "parameter": "lower"
+        },
+        {
+         "type": "call",
+         "name": "Grab Skirt",
+         "label": "Skirt",
+         "function": "Advanced.GrabBakedTexture",
+         "parameter": "skirt"
+        }
+       ]
+      },
+      {
+       "type": "submenu",
+       "name": "Character Tests",
+       "label": "Character Tests",
+       "shortcut": "",
+       "items": [
+        {
+         "type": "call",
+         "name": "Appearance To XML",
+         "label": "Appearance To XML",
+         "function": "Advanced.AppearanceToXML",
+         "parameter": ""
+        },
+        {
+         "type": "call",
+         "name": "Toggle Character Geometry",
+         "label": "Toggle Character Geometry",
+         "function": "Advanced.ToggleCharacterGeometry",
+         "parameter": ""
+        },
+        {
+         "type": "call",
+         "name": "Test Male",
+         "label": "Test Male",
+         "function": "Advanced.TestMale",
+         "parameter": ""
+        },
+        {
+         "type": "call",
+         "name": "Test Female",
+         "label": "Test Female",
+         "function": "Advanced.TestFemale",
+         "parameter": ""
+        },
+        {
+         "type": "check",
+         "name": "Allow Select Avatar",
+         "label": "Allow Select Avatar",
+         "function": "ToggleControl",
+         "parameter": "AllowSelectAvatar"
+        },
+        {
+         "type": "check",
+         "name": "Disable Look At Animation",
+         "label": "Disable Look At Animation",
+         "function": "ToggleControl",
+         "parameter": "DisableLookAtAnimation"
+        },
+        {
+         "type": "check",
+         "name": "Render Only Friends",
+         "label": "Render Only Friends",
+         "function": "ToggleControl",
+         "parameter": "RenderAvatarFriendsOnly"
+        }
+       ]
+      },
+      {
+       "type": "submenu",
+       "name": "Animation Speed",
+       "label": "Animation Speed",
+       "shortcut": "",
+       "items": [
+        {
+         "type": "call",
+         "name": "All Animations 10 Faster",
+         "label": "All Animations 10% Faster",
+         "function": "Advanced.AnimTenFaster",
+         "parameter": ""
+        },
+        {
+         "type": "call",
+         "name": "All Animations 10 Slower",
+         "label": "All Animations 10% Slower",
+         "function": "Advanced.AnimTenSlower",
+         "parameter": ""
+        },
+        {
+         "type": "call",
+         "name": "Reset All Animation Speed",
+         "label": "Reset All Animation Speed",
+         "function": "Advanced.AnimResetAll",
+         "parameter": ""
+        },
+        {
+         "type": "check",
+         "name": "Slow Motion Animations",
+         "label": "Slow Motion Animations",
+         "function": "ToggleControl",
+         "parameter": "SlowMotionAnimation"
+        }
+       ]
+      },
+      {
+       "type": "call",
+       "name": "Force Params to Default",
+       "label": "Force Params to Default",
+       "function": "Advanced.ForceParamsToDefault",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Animation Info",
+       "label": "Animation Info",
+       "function": "Advanced.ToggleAnimationInfo",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Show Look At",
+       "label": "Show Look At",
+       "function": "Advanced.ToggleShowLookAt",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Show Point At",
+       "label": "Show Point At",
+       "function": "Advanced.ToggleShowPointAt",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug Joint Updates",
+       "label": "Debug Joint Updates",
+       "function": "Advanced.ToggleDebugJointUpdates",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Disable LOD",
+       "label": "Disable LOD",
+       "function": "Advanced.ToggleDisableLOD",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug Character Vis",
+       "label": "Debug Character Vis",
+       "function": "Advanced.ToggleDebugCharacterVis",
+       "parameter": ""
+      },
+      {
+       "type": "check",
+       "name": "Debug Character Rez State",
+       "label": "Debug Character Rez State",
+       "function": "ToggleControl",
+       "parameter": "NameTagDebugAVRezState"
+      },
+      {
+       "type": "check",
+       "name": "Show Collision Skeleton",
+       "label": "Show Collision Skeleton",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "collision skeleton"
+      },
+      {
+       "type": "check",
+       "name": "Show Bones",
+       "label": "Show Bones",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "joints"
+      },
+      {
+       "type": "check",
+       "name": "Display Agent Target",
+       "label": "Display Agent Target",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "agent target"
+      },
+      {
+       "type": "check",
+       "name": "Show Impostor Extents",
+       "label": "Show Impostor Extents",
+       "function": "Advanced.ToggleInfoDisplay",
+       "parameter": "impostors"
+      },
+      {
+       "type": "call",
+       "name": "Dump Attachments",
+       "label": "Dump Attachments",
+       "function": "Advanced.DumpAttachments",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Debug Avatar Textures",
+       "label": "Debug Avatar Textures",
+       "function": "Advanced.DebugAvatarTextures",
+       "parameter": "",
+       "shortcut": "control|alt|shift|K"
+      },
+      {
+       "type": "call",
+       "name": "Dump Local Textures",
+       "label": "Dump Local Textures",
+       "function": "Advanced.DumpAvatarLocalTextures",
+       "parameter": "",
+       "shortcut": "alt|shift|M"
+      }
+     ]
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Compress Images",
+     "label": "Compress Images",
+     "function": "Advanced.CompressImage",
+     "parameter": ""
+    },
+    {
+     "type": "call",
+     "name": "Compress File Test",
+     "label": "Compress File Test",
+     "function": "Advanced.CompressFileTest",
+     "parameter": ""
+    },
+    {
+     "type": "check",
+     "name": "Output Debug Minidump",
+     "label": "Output Debug Minidump",
+     "function": "ToggleControl",
+     "parameter": "SaveMinidump"
+    },
+    {
+     "type": "check",
+     "name": "Console Window",
+     "label": "Console Window on next Run",
+     "function": "ToggleControl",
+     "parameter": "ShowConsoleWindow"
+    },
+    {
+     "type": "submenu",
+     "name": "Set Logging Level",
+     "label": "Set Logging Level",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "check",
+       "name": "Debug",
+       "label": "Debug",
+       "function": "Develop.SetLoggingLevel",
+       "parameter": "0"
+      },
+      {
+       "type": "check",
+       "name": "Info",
+       "label": "Info",
+       "function": "Develop.SetLoggingLevel",
+       "parameter": "1"
+      },
+      {
+       "type": "check",
+       "name": "Warning",
+       "label": "Warning",
+       "function": "Develop.SetLoggingLevel",
+       "parameter": "2"
+      },
+      {
+       "type": "check",
+       "name": "Error",
+       "label": "Error",
+       "function": "Develop.SetLoggingLevel",
+       "parameter": "3"
+      },
+      {
+       "type": "check",
+       "name": "None",
+       "label": "None",
+       "function": "Develop.SetLoggingLevel",
+       "parameter": "4"
+      }
+     ]
+    },
+    {
+     "type": "separator"
+    },
+    {
+     "type": "call",
+     "name": "Request Admin Options",
+     "label": "Request Admin Status",
+     "function": "Advanced.RequestAdminStatus",
+     "parameter": "",
+     "shortcut": "control|alt|G"
+    },
+    {
+     "type": "call",
+     "name": "Leave Admin Options",
+     "label": "Leave Admin Status",
+     "function": "Advanced.LeaveAdminStatus",
+     "parameter": "",
+     "shortcut": "control|alt|shift|G"
+    },
+    {
+     "type": "check",
+     "name": "View Admin Options",
+     "label": "Show Admin Menu",
+     "function": "Advanced.ToggleViewAdminOptions",
+     "parameter": ""
+    }
+   ]
+  },
+  {
+   "name": "Admin",
+   "label": "Admin",
+   "visible": false,
+   "items": [
+    {
+     "type": "submenu",
+     "name": "AdminObject",
+     "label": "Object",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Admin Take Copy",
+       "label": "Take Copy",
+       "function": "Admin.ForceTakeCopy",
+       "parameter": "",
+       "shortcut": "control|alt|shift|O"
+      },
+      {
+       "type": "call",
+       "name": "Force Owner To Me",
+       "label": "Force Owner To Me",
+       "function": "Admin.HandleObjectOwnerSelf",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Force Owner Permissive",
+       "label": "Force Owner Permissive",
+       "function": "Admin.HandleObjectOwnerPermissive",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Delete",
+       "label": "Delete",
+       "function": "Admin.HandleForceDelete",
+       "parameter": "",
+       "shortcut": "control|alt|shift|Del"
+      },
+      {
+       "type": "call",
+       "name": "Lock",
+       "label": "Lock",
+       "function": "Admin.HandleObjectLock",
+       "parameter": "",
+       "shortcut": "control|alt|shift|L"
+      },
+      {
+       "type": "call",
+       "name": "Get Assets IDs",
+       "label": "Get Assets IDs",
+       "function": "Admin.HandleObjectAssetIDs",
+       "parameter": "",
+       "shortcut": "control|alt|shift|I"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Parcel",
+     "label": "Parcel",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Owner To Me",
+       "label": "Force Owner To Me",
+       "function": "Admin.HandleForceParcelOwnerToMe",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Set to Linden Content",
+       "label": "Set to Linden Content",
+       "function": "Admin.HandleForceParcelToContent",
+       "parameter": "",
+       "shortcut": "control|alt|shift|C"
+      },
+      {
+       "type": "call",
+       "name": "Claim Public Land",
+       "label": "Claim Public Land",
+       "function": "Admin.HandleClaimPublicLand",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "Region",
+     "label": "Region",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Dump Temp Asset Data",
+       "label": "Dump Temp Asset Data",
+       "function": "Admin.HandleRegionDumpTempAssetData",
+       "parameter": ""
+      },
+      {
+       "type": "call",
+       "name": "Save Region State",
+       "label": "Save Region State",
+       "function": "Admin.OnSaveState",
+       "parameter": ""
+      }
+     ]
+    },
+    {
+     "type": "call",
+     "name": "God Tools",
+     "label": "God Tools",
+     "function": "Floater.Show",
+     "parameter": "god_tools"
+    }
+   ]
+  },
+  {
+   "name": "Deprecated",
+   "label": "Admin",
+   "visible": false,
+   "items": [
+    {
+     "type": "submenu",
+     "name": "Attach Object",
+     "label": "Attach Object",
+     "shortcut": "",
+     "items": []
+    },
+    {
+     "type": "submenu",
+     "name": "Detach Object",
+     "label": "Detach Object",
+     "shortcut": "",
+     "items": []
+    },
+    {
+     "type": "submenu",
+     "name": "Take Off Clothing",
+     "label": "Take Off Clothing",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Shirt",
+       "label": "Shirt",
+       "function": "Edit.TakeOff",
+       "parameter": "shirt"
+      },
+      {
+       "type": "call",
+       "name": "Pants",
+       "label": "Pants",
+       "function": "Edit.TakeOff",
+       "parameter": "pants"
+      },
+      {
+       "type": "call",
+       "name": "Shoes",
+       "label": "Shoes",
+       "function": "Edit.TakeOff",
+       "parameter": "shoes"
+      },
+      {
+       "type": "call",
+       "name": "Socks",
+       "label": "Socks",
+       "function": "Edit.TakeOff",
+       "parameter": "socks"
+      },
+      {
+       "type": "call",
+       "name": "Jacket",
+       "label": "Jacket",
+       "function": "Edit.TakeOff",
+       "parameter": "jacket"
+      },
+      {
+       "type": "call",
+       "name": "Gloves",
+       "label": "Gloves",
+       "function": "Edit.TakeOff",
+       "parameter": "gloves"
+      },
+      {
+       "type": "call",
+       "name": "Menu Undershirt",
+       "label": "Undershirt",
+       "function": "Edit.TakeOff",
+       "parameter": "undershirt"
+      },
+      {
+       "type": "call",
+       "name": "Menu Underpants",
+       "label": "Underpants",
+       "function": "Edit.TakeOff",
+       "parameter": "underpants"
+      },
+      {
+       "type": "call",
+       "name": "Skirt",
+       "label": "Skirt",
+       "function": "Edit.TakeOff",
+       "parameter": "skirt"
+      },
+      {
+       "type": "call",
+       "name": "Alpha",
+       "label": "Alpha",
+       "function": "Edit.TakeOff",
+       "parameter": "alpha"
+      },
+      {
+       "type": "call",
+       "name": "Tattoo",
+       "label": "Tattoo",
+       "function": "Edit.TakeOff",
+       "parameter": "tattoo"
+      },
+      {
+       "type": "call",
+       "name": "Universal",
+       "label": "Universal",
+       "function": "Edit.TakeOff",
+       "parameter": "tattoo"
+      },
+      {
+       "type": "call",
+       "name": "Physics",
+       "label": "Physics",
+       "function": "Edit.TakeOff",
+       "parameter": "physics"
+      },
+      {
+       "type": "call",
+       "name": "All Clothes",
+       "label": "All Clothes",
+       "function": "Edit.TakeOff",
+       "parameter": "all"
+      }
+     ]
+    },
+    {
+     "type": "submenu",
+     "name": "DeprecatedHelp",
+     "label": "Help",
+     "shortcut": "",
+     "items": [
+      {
+       "type": "call",
+       "name": "Official Linden Blog",
+       "label": "Official Linden Blog",
+       "function": "PromptShowURL",
+       "parameter": "WebLaunchSupportWiki,http://blog.secondlife.com/"
+      },
+      {
+       "type": "call",
+       "name": "Scripting Portal",
+       "label": "Scripting Portal",
+       "function": "PromptShowURL",
+       "parameter": "WebLaunchLSLWiki,http://wiki.secondlife.com/wiki/LSL_Portal"
+      },
+      {
+       "type": "submenu",
+       "name": "Bug Reporting",
+       "label": "Bug Reporting",
+       "shortcut": "",
+       "items": [
+        {
+         "type": "call",
+         "name": "Public Issue Tracker",
+         "label": "Public Issue Tracker",
+         "function": "PromptShowURL",
+         "parameter": "WebLaunchPublicIssue,https://feedback.secondlife.com/"
+        },
+        {
+         "type": "call",
+         "name": "Publc Issue Tracker Help",
+         "label": "Public Issue Tracker Help",
+         "function": "PromptShowURL",
+         "parameter": "WebLaunchPublicIssueHelp,http://wiki.secondlife.com/wiki/Issue_tracker"
+        },
+        {
+         "type": "separator"
+        },
+        {
+         "type": "call",
+         "name": "Bug Reporing 101",
+         "label": "Bug Reporting 101",
+         "function": "PromptShowURL",
+         "parameter": "WebLaunchBugReport101,http://wiki.secondlife.com/wiki/Bug_Reporting_101"
+        },
+        {
+         "type": "call",
+         "name": "Security Issues",
+         "label": "Security Issues",
+         "function": "PromptShowURL",
+         "parameter": "WebLaunchSecurityIssues,http://wiki.secondlife.com/wiki/Security_issues"
+        },
+        {
+         "type": "call",
+         "name": "QA Wiki",
+         "label": "QA Wiki",
+         "function": "PromptShowURL",
+         "parameter": "WebLaunchQAWiki,http://wiki.secondlife.com/wiki/QA_Portal"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

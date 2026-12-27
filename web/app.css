@@ -381,3 +381,133 @@ body[data-role="spectate"] .hud-pocket-btn, body[data-role="standby"] .hud-pocke
 .copilot-suggest { margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255, 255, 255, 0.1); }
 .copilot-reason { font-size: 10.5px; color: #9fb0c0; }
 .copilot-foot { margin-top: 5px; font-size: 10px; color: #7f93a6; }
+
+/* ---- Native SL/Firestorm menu bar (reused menu_viewer.xml tree) ---- */
+.native-menu {
+  position: fixed; top: 0; left: 0; right: 0; height: 30px; z-index: 32;
+  display: flex; align-items: center; gap: 6px; padding: 0 10px;
+  background: rgba(16, 20, 25, 0.92); border-bottom: 1px solid rgba(255, 255, 255, 0.13);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  font-size: 12.5px; line-height: 1;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+}
+.nm-brand { flex: none; font-weight: 700; color: #f4f7fa; letter-spacing: 0.2px; margin-right: 4px; white-space: nowrap; }
+.nm-brand em { font-style: normal; font-weight: 500; font-size: 10.5px; color: #8fd7cf; margin-left: 3px; }
+.nm-menus { display: flex; align-items: center; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.nm-top-wrap { position: relative; flex: none; }
+.nm-top {
+  appearance: none; border: 0; background: transparent; color: #dbe4ec; font: inherit; cursor: pointer;
+  padding: 6px 9px; border-radius: 5px; white-space: nowrap;
+}
+.nm-top:hover, .nm-top-wrap.open .nm-top { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.nm-drop, .nm-sub {
+  display: none; min-width: 248px; max-width: min(360px, 92vw); max-height: min(72vh, 520px); overflow-y: auto;
+  padding: 5px; border-radius: 8px; background: rgba(18, 23, 29, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.16); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+}
+.nm-drop { position: absolute; top: calc(100% + 5px); left: 0; }
+.nm-top-wrap.open > .nm-drop { display: block; }
+.nm-sub-wrap { position: relative; }
+.nm-sub { position: absolute; top: -5px; left: calc(100% + 1px); z-index: 2; }
+.nm-sub-wrap.open > .nm-sub { display: block; }
+.nm-sub-wrap:hover > .nm-sub { display: block; }
+.nm-item {
+  width: 100%; display: flex; align-items: center; gap: 6px; text-align: left;
+  appearance: none; border: 0; background: transparent; color: #e4ebf2; font: inherit; font-size: 12.5px;
+  padding: 6px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap;
+}
+.nm-item:not(:disabled):hover { background: rgba(79, 209, 197, 0.2); color: #fff; }
+.nm-item.nm-disabled, .nm-item:disabled { color: #7d8b99; cursor: not-allowed; }
+.nm-item .nm-check { flex: none; width: 13px; text-align: center; color: #63e6be; font-size: 11px; }
+.nm-item .nm-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.nm-item .nm-tail { flex: none; font-size: 10.5px; color: #7d8b99; margin-left: 8px; }
+.nm-item .nm-arrow { flex: none; color: #93a4b5; font-size: 11px; }
+.nm-sep { height: 1px; margin: 4px 6px; background: rgba(255, 255, 255, 0.12); }
+.nm-note { flex: none; font-size: 10.5px; color: #788896; white-space: nowrap; }
+.nm-sub-wrap.open > .nm-parent { background: rgba(79, 209, 197, 0.16); }
+
+/* Native menu bar pushes top-anchored HUD/banner down one row */
+.hud { top: 42px; }
+.session-banner { top: 40px; }
+
+/* Native "Hide UI" (View.ToggleUI) — keeps only the native menu bar + toast */
+body.hud-ui-hidden #hud, body.hud-ui-hidden #chatPanel, body.hud-ui-hidden #hint,
+body.hud-ui-hidden #crosshair, body.hud-ui-hidden #prompt, body.hud-ui-hidden #touchUi,
+body.hud-ui-hidden #sessionBanner { display: none !important; }
+
+/* Native "Coordinates" toggle (World → Show → Coordinates) */
+body.hud-hide-coords #hudPos, body.hud-hide-coords #hudPosK { display: none; }
+
+/* Non-controller roles never see action menus */
+body[data-role="spectate"] .native-menu, body[data-role="standby"] .native-menu { display: none !important; }
+
+@media (max-width: 720px) {
+  .nm-note { display: none; }
+  .nm-brand em { display: none; }
+  .native-menu { padding: 0 6px; height: 32px; gap: 2px; }
+  .nm-top { padding: 6px 6px; font-size: 12px; }
+  .hud { top: 42px; }
+  .session-banner { top: 40px; }
+  .nm-drop { position: fixed; top: 36px; left: 6px; right: 6px; max-width: none; }
+  .nm-sub { position: static; max-width: none; margin: 2px 0 4px 12px; }
+  .nm-sub-wrap.open > .nm-sub { display: block; }
+}
+.ext-card-flash { box-shadow: 0 0 0 2px var(--accent), 0 8px 28px rgba(0, 0, 0, 0.35) !important; }
+
+@media (max-width: 480px) {
+  .nm-brand { display: none; }
+  .nm-top { padding: 6px 5px; font-size: 11.5px; }
+}
+
+/* ---- Second Life login panel (real SL gateway via Host /sl-api) ---- */
+.hud-sl-btn .ext-count { margin-left: auto; }
+.hud-sl-btn .ext-count.sl-on { background: rgba(99, 179, 237, 0.24); color: #cfe6ff; }
+.hud-sl-btn .ext-count.sl-in { background: rgba(79, 209, 197, 0.26); color: #9ff0e7; }
+.sl-panel {
+  position: absolute; right: 14px; top: 14px; z-index: 31;
+  width: min(450px, calc(100vw - 28px)); max-height: calc(100% - 28px);
+  display: flex; flex-direction: column;
+  background: rgba(10, 16, 22, 0.92); border: 1px solid var(--panel-border); border-radius: 14px;
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5); font-size: 13px;
+}
+.sl-head { display: flex; align-items: flex-start; gap: 10px; padding: 14px 16px 10px; border-bottom: 1px solid var(--panel-border); }
+.sl-title { font-size: 16px; font-weight: 700; color: #fff; }
+.sl-subtitle { color: var(--muted); font-size: 11.5px; margin-top: 3px; line-height: 1.45; }
+.sl-body { padding: 10px 14px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px; -webkit-user-select: text; user-select: text; }
+.sl-gateway { font-size: 11.5px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--panel-border); color: var(--muted); background: rgba(255, 255, 255, 0.035); }
+.sl-gateway.ok { color: #9ff0e7; border-color: rgba(79, 209, 197, 0.35); background: rgba(79, 209, 197, 0.07); }
+.sl-gateway.bad { color: #ffc4c4; border-color: rgba(252, 129, 129, 0.45); background: rgba(252, 129, 129, 0.08); }
+.sl-form { display: flex; flex-direction: column; gap: 8px; }
+.sl-field { display: flex; flex-direction: column; gap: 4px; }
+.sl-field > span { font-size: 11px; color: var(--muted); }
+.sl-field input {
+  width: 100%; padding: 9px 10px; border-radius: 10px; font-size: 14px; color: var(--text);
+  background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.2); outline: none;
+  -webkit-user-select: text; user-select: text;
+}
+.sl-field input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 209, 197, 0.16); }
+.sl-field input:disabled { opacity: 0.6; }
+.sl-check { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+.sl-check input { accent-color: var(--accent); }
+.sl-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+.sl-actions button {
+  padding: 8px 15px; border-radius: 999px; font-size: 13px; cursor: pointer;
+  color: var(--text); background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.18);
+  font-family: inherit;
+}
+.sl-actions button.primary { background: var(--accent); color: #061113; border: none; font-weight: 700; }
+.sl-actions button:disabled { opacity: 0.42; cursor: not-allowed; }
+.sl-error { color: #ffc4c4; background: rgba(252, 129, 129, 0.1); border: 1px solid rgba(252, 129, 129, 0.35); border-radius: 9px; padding: 8px 10px; font-size: 12px; line-height: 1.45; word-break: break-word; }
+.sl-grid {
+  display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; padding: 10px 11px;
+  border-radius: 11px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 12px; align-items: baseline;
+}
+.sl-grid .k { color: var(--muted); white-space: nowrap; }
+.sl-grid .v { color: #d7e3ee; word-break: break-word; font-variant-numeric: tabular-nums; }
+.sl-note { color: var(--muted); font-size: 11px; line-height: 1.5; }
+@media (max-width: 640px) {
+  .sl-panel { right: 8px; top: 8px; width: calc(100vw - 16px); max-height: calc(100% - 16px); }
+  .sl-actions button { flex: 1; padding: 10px 8px; }
+}

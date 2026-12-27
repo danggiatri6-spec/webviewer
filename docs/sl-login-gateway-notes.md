@@ -141,3 +141,16 @@ webviewer 前端（现有 three.js 渲染 + WASM PlayerWorld 交互规则）
 - 响应与日志脱敏检查：无 `session_id` / `secure_session_id` / `seed_capability` / CAPS URL / 密码 / `webSession` 泄露。
 
 **下一步（阶段 3）**：解析 `LayerData` 地形与 `ObjectUpdate` / `ImprovedTerseObjectUpdate` 到结构化世界，接 `EventQueueGet` 与 GetTexture/GetMesh，把区域数据喂给 three.js 手机端渲染，并接入 WebViewer Host 的登录/入区入口。
+
+
+## 11. 阶段 2.5：C++ Host `/sl-api` 代理 + 浏览器登录面板 + 真实浏览器实测（2026-12-27）
+
+- `native/include/webviewer/host.h` 新增 `HostOptions::sl_gateway_port`（默认 `8789`，CLI `--sl-gateway-port`，`0` 关闭）。
+- `native/src/host.cpp` 新增 `proxySlGateway`：只允许固定表面 `GET /health|/sl/session/status|/sl/region/status` 与 `POST /sl/login|/sl/enter|/sl/logout`；转发到 `127.0.0.1:<sl_gateway_port>`；`/sl-api/*` 与 `/api/*` 一样受 Host token 保护；`/sl/enter` 超时 40s、`/sl/login` 25s、其余 5s；网关未启动返回 `503 {"error":"sl_gateway_unreachable"}`。
+- `web/src/sl_login.js`：HUD「SL 登录」/ 原生菜单 `World → Sign In to InRealm…` 打开登录面板；支持用户名/密码、MFA 6 位码与 `mfa_hash`、`accept_tos/read_critical`；登录后密码输入框清空；`webSession` 仅存 JS 内存；面板展示状态、账号、区域名/坐标/位置、UDP circuit 标志、CAPS 数量/名称、数据包计数（每 1.5s 轮询 `/sl-api/sl/region/status`）；退出登录先停 UDP 电路再删网关会话。
+- `web/src/main.js`：`HybridWorld.InRealmLogin` 由禁用改为打开面板；`uiBusy()` 纳入 SL 面板；面板与扩展面板互斥；Esc 关闭；HUD 登录徽章 `未登录 / 已登录 / 已入区`。修复 `Alt+H` 同时触发 H 挂机模式的快捷键冲突（修饰键不再触发 H）。
+- `web/src/extensions.js`：静默轮询仅在扩展状态/进程签名变化时重建面板，copilot 分析/商城请求进行中不重建，避免 2.5s 轮询把正在输出的副驾结果/商城 UI 拆掉（真实 e2e 偶发超时的根因）。
+- 测试：`gateway` 24 unittest、`ctest` 2/2、`browser_e2e.py --mode host` 118 PASS、`--mode standalone` 65 PASS。Host 模式新增内置 mock SL gateway，覆盖原生菜单入口、错误凭据、登录、清密码、入区、CAPS/circuit、轮询、`webSession` 不出现在 DOM/storage、关闭重开保留会话、退出登录；`--sl-gateway-port` 0/不可达/方法白名单已手工冒烟。
+- **真实浏览器实测（2026-12-27，agni，小号账号）**：浏览器 → Host `/sl-api` → 真实 gateway → `login.cgi` 登录 `online`；点击「进入区域」→ `in_region`，面板显示 `Halosaur · handle 1243547651288064`、位置 `(116.19, 201.50, 53.05)`、`ACK · Handshake · Replied · Movement`、CAPS `10 项`、`↓ 207 / ↑ 13`、徽章 `已入区`；隐私检查 `storageHasWebSession=False`、无 CAPS URL、storage 为空；`logout` 回到 `logged_out`，page errors 0。网关日志只有 method/path/status，无 query/body/密钥。
+
+**仍未实现（阶段 3）**：`LayerData` 地形解码、`ObjectUpdate`/`ImprovedTerseObjectUpdate` 结构化、EventQueueGet、GetTexture(J2K)/GetMesh 下载解码、three.js 真实 SL 场景渲染、区域 crossing/teleport、手机端真实 SL 性能集成。

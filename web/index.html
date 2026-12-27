@@ -17,6 +17,13 @@
 <body>
   <canvas id="view"></canvas>
 
+  <!-- Native viewer menu bar: tree reused from sl-hybrid-viewer XUI menu_viewer.xml -->
+  <nav id="nativeMenu" class="native-menu hidden" aria-label="Second Life 原生菜单">
+    <span class="nm-brand" title="菜单结构与入口复用自 sl-hybrid-viewer / Firestorm 原生菜单（menu_viewer.xml）">InRealm <em>原生菜单</em></span>
+    <div id="nativeMenus" class="nm-menus"></div>
+    <span class="nm-note">复用 sl-hybrid-viewer 菜单 · 灰项未接通</span>
+  </nav>
+
   <!-- Top-left status HUD -->
   <div id="hud" class="hud hidden">
     <div class="hud-row">
@@ -30,10 +37,13 @@
     <div class="hud-grid">
       <span class="k">玩家</span><span id="hudPlayer" class="v">—</span>
       <span class="k">钱包</span><span id="hudWallet" class="v">—</span>
-      <span class="k">位置</span><span id="hudPos" class="v">—</span>
+      <span class="k" id="hudPosK">位置</span><span id="hudPos" class="v">—</span>
       <span class="k">状态</span><span id="hudState" class="v">—</span>
       <span class="k">帧率</span><span id="hudFps" class="v">—</span>
     </div>
+    <button id="btnSlLogin" class="hud-ext-btn hud-sl-btn" type="button" title="Second Life 登录（真实 SL 网关：登录 → 区域入区）">
+      <span class="hud-ext-icon">🌐</span> SL 登录 <span id="slBadge" class="ext-count">未登录</span>
+    </button>
     <button id="btnExtensions" class="hud-ext-btn" type="button" title="扩展管理（SL 模块）">
       <span class="hud-ext-icon">🧩</span> 扩展 <span id="extCount" class="ext-count">—</span>
     </button>
@@ -105,6 +115,51 @@
       <button id="extClose" class="ext-close" type="button" aria-label="关闭">✕</button>
     </div>
     <div id="extBody" class="ext-body"></div>
+  </aside>
+
+  <!-- Second Life login panel: real SL login + region enter via C++ Host /sl-api proxy -->
+  <aside id="slLoginPanel" class="sl-panel hidden" aria-label="Second Life 登录">
+    <div class="sl-head">
+      <div>
+        <div class="sl-title">Second Life 登录</div>
+        <div class="sl-subtitle">浏览器 → C++ Host（/sl-api 代理）→ 本机网关 → SL 主网格 agni</div>
+      </div>
+      <button id="slClose" class="ext-close" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="sl-body">
+      <div id="slGateway" class="sl-gateway">网关检测中…</div>
+      <form id="slLoginForm" class="sl-form" autocomplete="off">
+        <label class="sl-field">
+          <span>用户名</span>
+          <input id="slUser" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="SL 用户名（例如 fashiona）" />
+        </label>
+        <label class="sl-field">
+          <span>密码</span>
+          <input id="slPass" name="password" type="password" autocomplete="current-password" placeholder="只发送到本机网关，不保存" />
+        </label>
+        <label class="sl-field hidden" id="slMfaRow">
+          <span>两步验证码</span>
+          <input id="slMfa" name="mfa" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位验证码" />
+        </label>
+        <label class="sl-check"><input id="slAcceptTos" type="checkbox" checked /> 已阅读并同意 TOS 与关键消息</label>
+        <div class="sl-actions">
+          <button id="slLoginBtn" type="submit" class="primary">登录</button>
+          <button id="slEnterBtn" type="button" disabled>进入区域</button>
+          <button id="slLogoutBtn" type="button" disabled>退出登录</button>
+        </div>
+      </form>
+      <div id="slError" class="sl-error hidden"></div>
+      <div class="sl-grid">
+        <span class="k">状态</span><span id="slState" class="v" data-field="state">未登录</span>
+        <span class="k">账号</span><span id="slAccount" class="v" data-field="account">—</span>
+        <span class="k">区域</span><span id="slRegion" class="v" data-field="region">—</span>
+        <span class="k">位置</span><span id="slPos" class="v" data-field="position">—</span>
+        <span class="k">区域电路</span><span id="slCircuit" class="v" data-field="circuit">—</span>
+        <span class="k">CAPS</span><span id="slCaps" class="v" data-field="caps">—</span>
+        <span class="k">数据包</span><span id="slPackets" class="v" data-field="packets">—</span>
+      </div>
+      <div class="sl-note">凭据只提交给本机 SL 网关，不写入浏览器存储；会话令牌仅保存在当前页面内存，刷新即失效。当前阶段验证真实 SL 登录与区域入区（UDP 握手 / CAPS）；地形、对象与贴图渲染尚未接入。</div>
+    </div>
   </aside>
 
   <!-- Pay modal (sandbox currency, no real money) -->

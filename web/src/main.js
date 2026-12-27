@@ -15,6 +15,8 @@ import { PlayerInput } from './input.js';
 import { WorldRenderer } from './world/world.js';
 import { Hud } from './ui/hud.js';
 import { ExtensionsPanel } from './extensions.js';
+import { NativeMenuBar } from './ui/native_menu.js';
+import { SlLoginPanel } from './sl_login.js';
 
 const hud = new Hud();
 const canvas = document.getElementById('view');
@@ -100,6 +102,7 @@ async function boot() {
   // ---- Edge-extension-style module manager (host mode only for sidecars) ----
   // Recent chat transcript kept for the read-only AI copilot context (last 60 lines).
   const recentChat = [];
+  let slLogin = null; // real SL login panel (host /sl-api proxy → local gateway)
   const extensions = new ExtensionsPanel({
     token: TOKEN,
     standalone,
@@ -113,16 +116,38 @@ async function boot() {
     onOpenChange: (open) => {
       document.getElementById('btnExtensions')?.classList.toggle('active', open);
       if (open) {
+        if (slLogin?.isOpen()) slLogin.close();
         if (document.pointerLockElement) document.exitPointerLock();
         input.setEnabled(false);
         hud.setPromptVisible(false);
         hud.setHint('');
       } else {
         refreshInputEnabled();
-        if (ready && started && canControl() && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
+        if (ready && started && canControl() && !input.isTouch && !input.pointerLocked && !uiBusy()) input.requestPointerLock();
       }
     },
   });
+  slLogin = new SlLoginPanel({
+    apiFetch: (path, opts = {}) => fetch(`/sl-api${path}`, {
+      cache: 'no-store', ...opts, headers: { ...authHeaders(), ...(opts.headers || {}) },
+    }),
+    onToast: (m) => hud.toast(m),
+    onOpenChange: (open) => {
+      document.getElementById('btnSlLogin')?.classList.toggle('active', open);
+      if (open) {
+        if (extensions.isOpen) extensions.setOpen(false);
+        if (chatOpen) closeChat();
+        if (document.pointerLockElement) document.exitPointerLock();
+        input.setEnabled(false);
+        hud.setPromptVisible(false);
+        hud.setHint('');
+      } else {
+        refreshInputEnabled();
+        if (ready && started && canControl() && !input.isTouch && !input.pointerLocked && !uiBusy()) input.requestPointerLock();
+      }
+    },
+  });
+  if (standalone) slLogin.setAvailable(false);
   if (standalone) hud.setExtCount(null);
   else extensions.prime();
 
@@ -153,6 +178,8 @@ async function boot() {
   let myRole = SPECTATE ? 'spectate' : 'controller';
   let myClientId = '';
   let controllerClientId = '';
+  let nativeMenu = null; // SL/Firestorm native menu bar (reused menu_viewer.xml tree)
+  let snapshotCount = 0; // World → Take Snapshot counter (debug/e2e)
 
   const chatForm = document.getElementById('chatForm');
   const chatInput = document.getElementById('chatInput');
@@ -167,7 +194,7 @@ async function boot() {
   const payCancel = document.getElementById('payCancel');
 
   function uiBusy() {
-    return chatOpen || !!payTarget || extensions.isOpen;
+    return chatOpen || !!payTarget || extensions.isOpen || !!slLogin?.isOpen();
   }
 
   const canControl = () => myRole === 'controller';
@@ -215,6 +242,7 @@ async function boot() {
         payModal.classList.add('hidden');
       }
     }
+    nativeMenu?.setVisible(started && myRole === 'controller');
     refreshInputEnabled();
     if (prev !== 'controller' && myRole === 'controller' && ready && started && !pocketMode &&
         !input.isTouch && !uiBusy()) {
@@ -265,6 +293,9 @@ async function boot() {
     if (e.key === 'Escape' && payTarget) {
       e.preventDefault();
       closePayModal();
+    } else if (e.key === 'Escape' && slLogin?.isOpen()) {
+      e.preventDefault();
+      slLogin.close();
     } else if (e.key === 'Escape' && extensions.isOpen) {
       e.preventDefault();
       extensions.setOpen(false);
@@ -273,9 +304,12 @@ async function boot() {
   document.getElementById('btnExtensions').addEventListener('click', () => {
     extensions.toggle();
   });
+  document.getElementById('btnSlLogin')?.addEventListener('click', () => {
+    slLogin?.toggle();
+  });
   // While the pointer is locked the HUD button is unreachable: G opens the panel.
   document.addEventListener('keydown', (e) => {
-    if (e.code !== 'KeyH' || e.repeat || !started || chatOpen || payTarget) return;
+    if (e.code !== 'KeyH' || e.repeat || e.altKey || e.ctrlKey || e.metaKey || !started || chatOpen || payTarget || slLogin?.isOpen()) return;
     const typingH = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
     if (typingH) return;
     e.preventDefault();
@@ -283,7 +317,7 @@ async function boot() {
     else if (!extensions.isOpen) enterPocket(false);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.code !== 'KeyG' || e.repeat || !started || chatOpen || payTarget) return;
+    if (e.code !== 'KeyG' || e.repeat || !started || chatOpen || payTarget || slLogin?.isOpen()) return;
     const typing = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
     if (typing) return;
     if (extensions.isOpen || input.pointerLocked || (ready && started)) {
@@ -478,6 +512,178 @@ async function boot() {
     net.send({ type: 'pay', entity: payTarget.entity, amount });
   });
 
+  // ---- Native SL/Firestorm menu (reused from sl-hybrid-viewer XUI) ----
+  // Menu structure comes from web/native-menu.json (tools/extract_native_menu.py).
+  // Only entries with a real WebViewer capability are enabled; everything else
+  // stays in its native position but greyed out with a concrete reason.
+  function nativeUnavailableReason(path) {
+    if (path.startsWith('Build')) return 'Build / Creator 编辑模式未在 WebViewer Player 版开放';
+    if (path.startsWith('Avatar')) return 'Avatar 外观编辑尚未接入（当前为轻量化身）';
+    if (path.startsWith('World')) return '该世界操作需要真实 SL 会话或原生 Viewer 模块，尚未接入';
+    if (path.startsWith('Communicate')) return '该通讯功能需要真实 SL 会话 / 语音模块，尚未接入';
+    if (path.startsWith('Me')) return '该账户/偏好设置尚未迁移到 WebViewer';
+    if (path.startsWith('Help')) return '该帮助入口依赖原生 Viewer 模块，尚未接入';
+    return '尚未接通到 WebViewer 能力层';
+  }
+
+  function toggleUiHidden() {
+    const hidden = document.body.classList.toggle('hud-ui-hidden');
+    if (hidden && document.pointerLockElement) document.exitPointerLock();
+    hud.toast(hidden ? '已隐藏界面（Me → Hide UI 或 Alt+H 恢复）' : '已恢复界面', hidden ? 2400 : 1400);
+  }
+
+  function takeSnapshot() {
+    try {
+      const url = world.captureSnapshot();
+      if (!url || !url.startsWith('data:image/png')) throw new Error('无法读取当前帧');
+      snapshotCount += 1;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `inrealm-snapshot-${Date.now()}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      hud.toast(`已保存快照（PNG，约 ${Math.max(1, Math.round(url.length * 0.75 / 1024))} KB）`, 2600);
+    } catch (err) {
+      hud.toast(`快照失败：${err.message || err}`, 3200);
+    }
+  }
+
+  function showAbout() {
+    const title = sceneDesc?.title || sceneDesc?.name || 'InRealm 场景';
+    const conn = standalone ? 'standalone · WASM 共享核心' : 'C++ webviewer-host · webviewer-player/1';
+    hud.toast(`InRealm WebViewer（非 Linden Lab 官方客户端）· 菜单复用 Second Life / Firestorm 原生 XUI（sl-hybrid-viewer）· 场景「${title}」· 连接 ${conn}`, 5600);
+  }
+
+  function resolveNativeCommand(item, path = '') {
+    const fn = item?.function || '';
+    const param = item?.parameter || '';
+    const key = `${fn} ${param}`.trim();
+    const hostOnlyReason = '此能力需要 C++ Host 扩展运行时（standalone 模式不可用；Host 端执行）';
+    const extFocus = (id, label) => ({
+      enabled: !standalone,
+      reason: standalone ? hostOnlyReason : '',
+      run: () => { extensions.openAndEnable(id, label); },
+    });
+
+    // Native external links (Help → Wiki / Knowledge Base, Me → account pages ...)
+    if (fn === 'Advanced.ShowURL' || fn === 'PromptShowURL') {
+      const m = String(param).match(/https?:\/\/[^\s"']+/);
+      const url = m ? m[0] : '';
+      if (url) {
+        let u;
+        try { u = new URL(url); } catch (_) { u = null; }
+        if (u && (u.protocol === 'https:' || u.protocol === 'http:')) {
+          return {
+            enabled: true,
+            run: () => window.open(u.href, '_blank', 'noopener,noreferrer'),
+          };
+        }
+      }
+      return { enabled: false, reason: '链接参数无效' };
+    }
+
+    switch (key) {
+      // Me
+      case 'Floater.Toggle inventory':
+        return extFocus('inventory', 'Inventory');
+      case 'Floater.ToggleOrBringToFront marketplace_listings':
+        return extFocus('marketplace', 'Marketplace（本地沙盒演示）');
+      case 'View.ToggleUI':
+        return {
+          enabled: true,
+          checked: document.body.classList.contains('hud-ui-hidden'),
+          run: toggleUiHidden,
+        };
+
+      // Communicate
+      case 'Communicate.NearbyChat':
+      case 'Floater.ToggleOrBringToFront im_container':
+        return {
+          enabled: true,
+          checked: chatOpen,
+          run: () => { if (chatOpen) closeChat(); else openChat(); },
+        };
+      case 'SideTray.PanelPeopleTab friends_panel':
+      case 'SideTray.PanelPeopleTab groups_panel':
+        return extFocus('social', 'Social');
+
+      // World
+      case 'Floater.Toggle performance':
+        return {
+          enabled: started,
+          checked: pocketMode,
+          reason: started ? '' : '尚未连接 Host',
+          run: () => { if (pocketMode) exitPocket(); else enterPocket(false); },
+        };
+      case 'Floater.Show snapshot':
+        return { enabled: true, run: takeSnapshot };
+      case 'ToggleControl NavBarShowCoordinates':
+        return {
+          enabled: true,
+          checked: !document.body.classList.contains('hud-hide-coords'),
+          run: () => document.body.classList.toggle('hud-hide-coords'),
+        };
+      case 'HybridWorld.InRealmLogin':
+        return {
+          enabled: !standalone && started,
+          reason: standalone ? hostOnlyReason : (started ? '' : '尚未连接 Host'),
+          run: () => { slLogin?.open(); },
+        };
+      case 'InRealm.OpenLocalScene':
+      case 'InRealm.CloseLocalScene':
+      case 'InRealm.ExportLocalScene':
+      case 'InRealm.PublishScene':
+        return { enabled: false, reason: '本地 .inrealm 场景包管理尚未在 WebViewer 中接入' };
+      case 'World.TeleportHome':
+      case 'World.SetHomeLocation':
+      case 'World.CreateLandmark':
+        return { enabled: false, reason: '需要真实 SL 会话（Home / Landmark 由 SL 服务器管理）' };
+
+      // Help
+      case 'Floater.Show sl_about':
+        return { enabled: true, run: showAbout };
+
+      default:
+        return { enabled: false, reason: nativeUnavailableReason(path) };
+    }
+  }
+
+  async function initNativeMenu() {
+    const root = document.getElementById('nativeMenu');
+    if (!root) return;
+    nativeMenu = new NativeMenuBar({
+      root,
+      resolve: resolveNativeCommand,
+      onCommand: (item, res) => {
+        try { res.run?.(item); } catch (err) { hud.toast(`菜单命令失败：${err.message || err}`, 3200); }
+      },
+    });
+    try {
+      const resp = await fetch('./native-menu.json', { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      nativeMenu.setData(data);
+      const st = data.stats || {};
+      document.body.dataset.nativeMenuStats = `${st.visibleTopLevel ?? 0}/${st.topLevel ?? 0}/${st.leaves ?? 0}`;
+      window.__wvNativeMenu = {
+        stats: () => data.stats || {},
+        topMenus: () => (data.menus || []).filter((m) => m.visible !== false).map((m) => m.name),
+      };
+    } catch (err) {
+      console.warn('[webviewer] native-menu.json unavailable:', err);
+    }
+    nativeMenu.setVisible(started && canControl());
+  }
+
+  // Alt+H restores the HUD after native "Hide UI" (menu bar stays visible too).
+  document.addEventListener('keydown', (ev) => {
+    if (ev.altKey && (ev.key === 'h' || ev.key === 'H')) {
+      ev.preventDefault();
+      toggleUiHidden();
+    }
+  });
+
   // ---- Transport ----
   const handlers = {
     onHelloOk: (msg) => {
@@ -608,6 +814,7 @@ async function boot() {
     const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/player${qs ? `?${qs}` : ''}`;
     net = new NetClient(wsUrl, handlers);
   }
+  await initNativeMenu();
   net.connect();
 
   // ---- Desktop: click to enter (pointer lock). ----
@@ -704,6 +911,10 @@ async function boot() {
     clientId: () => myClientId,
     controllerClientId: () => controllerClientId,
     state: () => lastState,
+    snapshotCount: () => snapshotCount,
+    nativeMenuVisible: () => !!nativeMenu?.isVisible(),
+    slState: () => document.body.dataset.slState || 'logged_out',
+    slPanelOpen: () => !!slLogin?.isOpen(),
   };
   startRenderLoop();
 

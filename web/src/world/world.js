@@ -216,4 +216,24 @@ export class WorldRenderer {
 
     this.renderer.render(this.scene, this.camera);
   }
+
+  // Native World → Take Snapshot: grab the current WebGL frame as a PNG data URL.
+  // Renders synchronously first so the drawing buffer is valid even without
+  // preserveDrawingBuffer, and works while Pocket Mode has the RAF loop paused.
+  captureSnapshot() {
+    const wasPaused = this.paused;
+    if (wasPaused) {
+      this.paused = false;
+      this._lastFrame = performance.now();
+    }
+    try {
+      this.renderFrame();
+      return this.renderer.domElement.toDataURL('image/png');
+    } finally {
+      if (wasPaused) {
+        this.paused = true;
+        this._lastFrame = performance.now();
+      }
+    }
+  }
 }

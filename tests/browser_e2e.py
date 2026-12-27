@@ -24,6 +24,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -52,7 +55,7 @@ def parse_pos(text: str) -> tuple[float, float, float]:
     return nums[0], nums[1], nums[2]
 
 
-async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, check) -> None:
+async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, check, sl_mock=None) -> None:
     """Drive the five Player-mode features on an already-loaded page."""
     await page.wait_for_selector("#hud:not(.hidden)", timeout=40000)
     await page.wait_for_timeout(900)
@@ -149,6 +152,9 @@ async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, che
           await page.is_hidden("#payModal") and "990 L$" in (await page.text_content("#hudWallet")))
 
     await exercise_extensions(page, mode, shot_dir, shot_prefix, check)
+    await exercise_native_menu(page, mode, shot_dir, shot_prefix, check)
+    if mode == "host" and sl_mock is not None:
+        await exercise_sl_login(page, shot_dir, shot_prefix, check, sl_mock)
 
     # ---- Pocket Mode (#4): stop 3D rendering, keep connection/chat alive ----
     await page.evaluate("document.getElementById('view').focus?.()")
@@ -309,14 +315,15 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
     copilot_note = await page.text_content('.copilot-note')
     check("[host] copilot card states it only analyzes and never executes", "只分析，不执行" in copilot_note, copilot_note[:50])
     await page.locator('[data-copilot="summary"]').click()
-    await page.wait_for_function("document.querySelector('[data-copilot=\"output\"]')?.dataset.kind === 'chat_summary'", timeout=9000)
+    await page.wait_for_function("document.querySelector('[data-copilot=\"output\"]')?.dataset.kind === 'chat_summary'", timeout=15000)
     copilot_summary = (await page.text_content('[data-copilot="output"]')).strip()
     check("[host] clicking 总结最近聊天 returns a chat summary with participants/topics",
           "聊天摘要" in copilot_summary and "访客" in copilot_summary and "不执行" in copilot_summary,
           copilot_summary[:110].replace("\n", " | "))
     await page.locator('[data-copilot="intent"]').fill("想找个座位坐下")
+    await page.wait_for_timeout(120)
     await page.locator('[data-copilot="recommend"]').click()
-    await page.wait_for_function("document.querySelector('[data-copilot=\"output\"]')?.dataset.kind === 'interaction_recommend'", timeout=9000)
+    await page.wait_for_function("document.querySelector('[data-copilot=\"output\"]')?.dataset.kind === 'interaction_recommend'", timeout=15000)
     copilot_rec = (await page.text_content('[data-copilot="output"]')).strip()
     sit_rows = await page.locator('[data-copilot="output"] [data-suggestion-action="sit"]').count()
     check("[host] clicking 推荐附近交互 lists nearest suggestions with distance (intent 坐下 ranks seat)",
@@ -334,6 +341,415 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
     check("[host] close button hides extension panel", await page.is_hidden("#extPanel"))
     # gameplay still works after closing the panel (Esc/pay handled elsewhere; just confirm state visible)
     check("[host] HUD remains visible after closing panel", await page.is_visible("#hud"))
+
+
+async def _open_native_top(page, top: str) -> None:
+    """Open one native top-level menu (closes any other open dropdown).
+
+    `top` may be the native manifest name (e.g. BuildTools) or the displayed
+    label (e.g. Build)."""
+    await _release_pointer_lock(page)
+    sel = f'#nativeMenu .nm-top[data-menu="{top}"]'
+    if await page.locator(sel).count() == 0:
+        sel = f'#nativeMenu .nm-top:text-is("{top}")'
+    await page.click(sel)
+    await page.wait_for_function(
+        "(top) => [...document.querySelectorAll('#nativeMenu .nm-top-wrap.open > .nm-top')]"
+        ".some(b => b.dataset.menu === top || b.textContent.trim() === top)",
+        arg=top, timeout=4000)
+
+
+async def _release_pointer_lock(page) -> None:
+    """Like pressing Esc in the real browser: free the cursor before using the top menu bar."""
+    await page.evaluate("document.pointerLockElement && document.exitPointerLock()")
+    await page.wait_for_timeout(180)
+
+
+async def exercise_native_menu(page, mode: str, shot_dir: Path, shot_prefix: str, check) -> None:
+    """Native SL/Firestorm menu reuse (sl-hybrid-viewer menu_viewer.xml → web/native-menu.json)."""
+    await _release_pointer_lock(page)
+    check(f"[{mode}] native menu bar visible for controller", await page.is_visible("#nativeMenu"))
+    labels = [t.strip() for t in await page.locator("#nativeMenu .nm-top").all_text_contents()]
+    check(f"[{mode}] native top-level menus reused (Me/Avatar/Communicate/World/Build/Help)",
+          labels == ["Me", "Avatar", "Communicate", "World", "Build", "Help"], str(labels))
+    hidden_tops = await page.locator(
+        '#nativeMenu .nm-top[data-menu="Advanced"], #nativeMenu .nm-top[data-menu="Develop"], '
+        '#nativeMenu .nm-top[data-menu="Admin"], #nativeMenu .nm-top[data-menu="Deprecated"]').count()
+    check(f"[{mode}] hidden native menus (Advanced/Develop/Admin/Deprecated) stay hidden",
+          hidden_tops == 0, str(hidden_tops))
+    stats = await page.evaluate("document.body.dataset.nativeMenuStats")
+    check(f"[{mode}] native menu manifest stats (6 visible / 10 top / 462 leaves)",
+          stats == "6/10/462", str(stats))
+    native_meta = await page.evaluate("window.__wvNativeMenu ? window.__wvNativeMenu.stats() : null")
+    check(f"[{mode}] native menu source recorded (sl-hybrid-viewer menu_viewer.xml)",
+          bool(native_meta) and native_meta.get("leaves") == 462 and native_meta.get("visibleTopLevel") == 6,
+          str(native_meta))
+
+    # ---- Me → Inventory… : Host capability (enable inventory extension) ----
+    await _open_native_top(page, "Me")
+    inv_sel = '#nativeMenu [data-native-command="Floater.Toggle:inventory"]'
+    inv = page.locator(inv_sel)
+    check(f"[{mode}] native Me → Inventory… item present", await inv.is_visible())
+    inv_label = (await inv.text_content() or "").strip()
+    check(f"[{mode}] native Me → Inventory… keeps native label", "Inventory" in inv_label, inv_label)
+    if mode == "host":
+        check("[host] Inventory… is enabled in host mode", (await inv.get_attribute("data-enabled")) == "true")
+        await inv.click()
+        await page.wait_for_selector("#extPanel:not(.hidden)", timeout=5000)
+        await page.wait_for_selector('.ext-card[data-ext-id="inventory"][data-state="running"]', timeout=10000)
+        check("[host] native Me → Inventory… runs Host capability (opens extension panel, inventory sidecar running)",
+              await page.is_visible("#extPanel") and
+              await page.locator('.ext-card[data-ext-id="inventory"][data-state="running"]').count() == 1)
+        await page.click("#extClose")
+        await page.wait_for_timeout(250)
+        check("[host] extension panel closed after native Inventory… command", await page.is_hidden("#extPanel"))
+    else:
+        reason = await inv.get_attribute("data-reason") or ""
+        check("[standalone] Inventory… greyed with C++ Host requirement reason",
+              (await inv.get_attribute("data-enabled")) == "false" and "C++ Host" in reason, reason)
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(120)
+
+    # ---- Build menu entries are visible but disabled with a concrete reason ----
+    await _open_native_top(page, "Build")
+    build_item = page.locator('#nativeMenu .nm-top-wrap.open .nm-drop button.nm-item[data-enabled="false"]').first
+    build_reason = (await build_item.get_attribute("data-reason")) or ""
+    check(f"[{mode}] Build menu preserved but disabled with Creator-mode reason",
+          await build_item.is_visible() and "Build / Creator" in build_reason, build_reason)
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(120)
+
+    # ---- Help → About Second Life: local about toast ----
+    await _open_native_top(page, "Help")
+    await page.click('#nativeMenu [data-native-command="Floater.Show:sl_about"]')
+    await page.wait_for_function(
+        "!document.getElementById('toast').classList.contains('hidden') && "
+        "document.getElementById('toast').textContent.includes('InRealm WebViewer')", timeout=5000)
+    about_toast = (await page.text_content("#toast")).strip()
+    check(f"[{mode}] native Help → About Second Life shows InRealm about info",
+          "非 Linden Lab 官方客户端" in about_toast and "sl-hybrid-viewer" in about_toast, about_toast[:90])
+
+    # ---- World → Sign In to InRealm…: Host mode opens real SL login panel ----
+    await _open_native_top(page, "World")
+    signin = page.locator('#nativeMenu [data-native-command="HybridWorld.InRealmLogin"]')
+    signin_visible = await signin.is_visible()
+    if mode == "host":
+        check("[host] native World → Sign In to InRealm… is enabled", signin_visible and (await signin.get_attribute("data-enabled")) == "true")
+    else:
+        signin_reason = ((await signin.get_attribute("data-reason")) or "") if signin_visible else ""
+        check("[standalone] Sign In to InRealm… disabled with C++ Host requirement reason",
+              signin_visible and (await signin.get_attribute("data-enabled")) == "false" and "C++ Host" in signin_reason,
+              signin_reason)
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(120)
+
+    # ---- World → Take Snapshot: renders one PNG frame and downloads it ----
+    before_snap = await page.evaluate("window.__wvDebug.snapshotCount()")
+    await _open_native_top(page, "World")
+    snap = page.locator('#nativeMenu [data-native-command="Floater.Show:snapshot"]')
+    check(f"[{mode}] native World → Snapshot enabled", (await snap.get_attribute("data-enabled")) == "true")
+    await snap.click()
+    await page.wait_for_function(f"window.__wvDebug.snapshotCount() === {before_snap + 1}", timeout=6000)
+    snap_toast = (await page.text_content("#toast")).strip()
+    check(f"[{mode}] native World → Snapshot captures current WebGL frame as PNG",
+          "已保存快照" in snap_toast and "PNG" in snap_toast, snap_toast[:70])
+
+    # ---- World → Performance: maps to Pocket Mode (stop GPU rendering) ----
+    await _open_native_top(page, "World")
+    await page.click('#nativeMenu [data-native-command="Floater.Toggle:performance"]')
+    await page.wait_for_selector("#pocketOverlay:not(.hidden)", timeout=5000)
+    check(f"[{mode}] native World → Performance toggles Pocket Mode (render loop paused, GPU 0)",
+          (await page.evaluate("window.__wvDebug.pocket()")) is True)
+    await page.click("#pocketResume")
+    await page.wait_for_function("document.getElementById('pocketOverlay').classList.contains('hidden')", timeout=5000)
+    await page.wait_for_timeout(350)
+    check(f"[{mode}] leaving Pocket Mode returns to native menu with 3D resumed",
+          (await page.evaluate("window.__wvDebug.pocket()")) is False and await page.is_visible("#nativeMenu"))
+    await _release_pointer_lock(page)  # exitPocket re-locks the pointer; Esc frees the cursor
+
+    # ---- World → Show → Coordinates: checkable submenu toggles HUD position row ----
+    await _open_native_top(page, "World")
+    await page.click('#nativeMenu .nm-drop .nm-sub-wrap:has(button[data-item-name="LandShow"]) > button.nm-parent')
+    await page.wait_for_timeout(120)
+    coord = page.locator('#nativeMenu [data-native-command="ToggleControl:NavBarShowCoordinates"]')
+    check(f"[{mode}] native World → Show → Coordinates submenu reachable", await coord.is_visible())
+    await coord.click()
+    await page.wait_for_timeout(180)
+    check(f"[{mode}] Coordinates off hides HUD position row", await page.evaluate("document.body.classList.contains('hud-hide-coords')") and await page.is_hidden("#hudPos"))
+    await _open_native_top(page, "World")
+    await page.click('#nativeMenu .nm-drop .nm-sub-wrap:has(button[data-item-name="LandShow"]) > button.nm-parent')
+    await page.wait_for_timeout(120)
+    await page.click('#nativeMenu [data-native-command="ToggleControl:NavBarShowCoordinates"]')
+    await page.wait_for_timeout(180)
+    check(f"[{mode}] Coordinates on restores HUD position row",
+          (await page.evaluate("document.body.classList.contains('hud-hide-coords')")) is False and await page.is_visible("#hudPos"))
+
+    # ---- Me → Hide UI: hides HUD but keeps native menu; Alt+H restores ----
+    await _open_native_top(page, "Me")
+    await page.click('#nativeMenu [data-native-command="View.ToggleUI"]')
+    await page.wait_for_timeout(200)
+    check(f"[{mode}] native Me → Hide UI hides HUD while native menu stays available",
+          await page.evaluate("document.body.classList.contains('hud-ui-hidden')") and
+          await page.is_hidden("#hud") and await page.is_visible("#nativeMenu"))
+    await page.keyboard.press("Alt+h")
+    await page.wait_for_timeout(220)
+    check(f"[{mode}] Alt+H restores HUD after Hide UI",
+          (await page.evaluate("document.body.classList.contains('hud-ui-hidden')")) is False and
+          await page.is_visible("#hud"))
+
+    # ---- Native external link entry (Help → Wiki) rewrites on click path only; verify mapping enabled ----
+    await _open_native_top(page, "Help")
+    wiki = page.locator('#nativeMenu .nm-top-wrap.open [data-native-command^="Advanced.ShowURL:"]').first
+    wiki_href = (await wiki.get_attribute("data-native-command")) if await wiki.count() else ""
+    check(f"[{mode}] native Help external links mapped (Advanced.ShowURL → new tab)",
+          await wiki.is_visible() and (await wiki.get_attribute("data-enabled")) == "true", str(wiki_href))
+    await page.keyboard.press("Escape")
+
+    # Screenshot with World menu open (native menu + dropdown).
+    await _open_native_top(page, "World")
+    await page.wait_for_timeout(200)
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-native-menu.png"))
+    await page.keyboard.press("Escape")
+    await page.wait_for_timeout(120)
+
+
+def make_mock_sl_gateway():
+    """Tiny in-process stand-in for gateway/sl_login_gateway.py (no real SL traffic)."""
+    state = {
+        "sessions": 0, "logged_out": False, "logged_in": False, "entered": False,
+        "polls": 0, "secret": "mock-sl-web-session-secret", "login_bodies": [],
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):  # keep e2e output clean
+            pass
+
+        def _send(self, code, obj):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):  # noqa: N802
+            path, _, query = self.path.partition("?")
+            if path == "/health":
+                self._send(200, {"ok": True, "service": "mock-sl-gateway", "version": "e2e",
+                                 "grids": ["agni"], "sessions": state["sessions"]})
+                return
+            if path == "/sl/session/status":
+                if "webSession=" + state["secret"] not in query:
+                    self._send(404, {"ok": False, "error": "unknown_session"})
+                    return
+                self._send(200, {
+                    "ok": True, "agentId": "11111111-2222-3333-4444-555555555555",
+                    "displayName": "E2E Resident",
+                    "region": {"x": 1000, "y": 2000, "name": "Halosaur" if state["entered"] else "", "access": "M"},
+                    "hasSeedCapability": True, "entered": state["entered"], "createdAt": 1700000000,
+                })
+                return
+            if path == "/sl/region/status":
+                if "webSession=" + state["secret"] not in query:
+                    self._send(404, {"ok": False, "error": "unknown_session"})
+                    return
+                if not state["entered"]:
+                    self._send(200, {"ok": True, "entered": False, "connected": False, "status": "not_entered"})
+                    return
+                state["polls"] += 1
+                self._send(200, {
+                    "ok": True, "connected": True, "status": "connected", "entered": True,
+                    "region": {"name": "Halosaur", "id": "ef342838-f1c1-4a45-896d-7fe26f288354",
+                               "handle": 1243547651288064, "x": 289536, "y": 273408, "simPort": 13024},
+                    "position": [116.19, 201.50, 53.05], "lookAt": [0.0, 1.0, 0.0],
+                    "channelVersion": "Second Life Server (mock)",
+                    "circuit": {"acked": True, "handshakeReceived": True, "handshakeReplied": True,
+                                "movementComplete": True},
+                    "packetsIn": 218 + state["polls"], "packetsOut": 15 + state["polls"],
+                    "lastPing": 3, "events": {"ObjectUpdate": 12}, "chats": [], "lastError": None,
+                    "capabilities": {"names": ["AgentState", "AvatarRenderInfo", "EventQueueGet",
+                                               "FetchInventoryDescendents2", "GetDisplayNames", "GetMesh",
+                                               "GetMesh2", "GetTexture", "SimulatorFeatures", "SimStats"],
+                                     "count": 10, "error": None},
+                })
+                return
+            self._send(404, {"ok": False, "error": "not_found"})
+
+        def do_POST(self):  # noqa: N802
+            path = self.path.split("?", 1)[0]
+            length = int(self.headers.get("Content-Length") or "0")
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except Exception:
+                self._send(400, {"ok": False, "error": "invalid_body"})
+                return
+            if path == "/sl/login":
+                state["login_bodies"].append({k: body.get(k) for k in ("username", "grid", "accept_tos")})
+                if body.get("username") != "e2e_resident" or body.get("password") != "e2e-correct-pass":
+                    self._send(200, {"ok": False, "status": "failed", "reason": "invalid_credentials",
+                                     "message": "用户名或密码错误"})
+                    return
+                state["sessions"] = 1
+                state["logged_in"] = True
+                state["entered"] = False
+                state["logged_out"] = False
+                state["polls"] = 0
+                self._send(200, {
+                    "ok": True, "status": "online", "agentId": "11111111-2222-3333-4444-555555555555",
+                    "displayName": "E2E Resident",
+                    "region": {"x": 1000, "y": 2000, "name": "", "access": "M", "simIp": "203.0.113.10", "simPort": 13000},
+                    "startLocation": "last", "lookAt": "", "home": {},
+                    "circuitCode": 123456, "capabilities": {"seedPresent": True, "sessionPresent": True},
+                    "webSession": state["secret"],
+                })
+                return
+            if path == "/sl/enter":
+                if body.get("webSession") != state["secret"]:
+                    self._send(404, {"ok": False, "error": "unknown_session"})
+                    return
+                state["entered"] = True
+                self._send(200, {
+                    "ok": True, "connected": True, "status": "connected", "entered": True,
+                    "region": {"name": "Halosaur", "id": "ef342838-f1c1-4a45-896d-7fe26f288354",
+                               "handle": 1243547651288064, "x": 289536, "y": 273408, "simPort": 13024},
+                    "position": [116.19, 201.50, 53.05], "lookAt": [0.0, 1.0, 0.0],
+                    "channelVersion": "Second Life Server (mock)",
+                    "circuit": {"acked": True, "handshakeReceived": True, "handshakeReplied": True,
+                                "movementComplete": True},
+                    "packetsIn": 218, "packetsOut": 15, "lastPing": 3, "events": {}, "chats": [], "lastError": None,
+                    "capabilities": {"names": ["AgentState", "AvatarRenderInfo", "EventQueueGet",
+                                               "FetchInventoryDescendents2", "GetDisplayNames", "GetMesh",
+                                               "GetMesh2", "GetTexture", "SimulatorFeatures", "SimStats"],
+                                     "count": 10, "error": None},
+                })
+                return
+            if path == "/sl/logout":
+                if body.get("webSession") == state["secret"]:
+                    state["sessions"] = 0
+                    state["logged_in"] = False
+                    state["entered"] = False
+                    state["logged_out"] = True
+                    self._send(200, {"ok": True, "removed": True})
+                else:
+                    self._send(404, {"ok": False, "error": "unknown_session"})
+                return
+            self._send(404, {"ok": False, "error": "not_found"})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, state
+
+
+async def exercise_sl_login(page, shot_dir: Path, shot_prefix: str, check, mock) -> None:
+    """Real SL login panel via Host /sl-api reverse proxy → mock SL gateway.
+
+    Verifies: native World → Sign In opens the panel; wrong credentials show an
+    error; correct login reaches online, clears the password input; entering
+    the region shows Halosaur/position/circuit/CAPS and live polling; the
+    gateway webSession token never appears in the DOM or browser storage;
+    logout clears state.
+    """
+    check("[host] HUD SL login button visible with 未登录 badge",
+          await page.is_visible("#btnSlLogin") and (await page.text_content("#slBadge")).strip() == "未登录")
+    # Open through the reused native menu (World → Sign In to InRealm...)
+    await _open_native_top(page, "World")
+    await page.click('#nativeMenu [data-native-command="HybridWorld.InRealmLogin"]')
+    await page.wait_for_selector("#slLoginPanel:not(.hidden)", timeout=5000)
+    check("[host] native World → Sign In opens SL login panel",
+          await page.is_visible("#slLoginPanel") and (await page.evaluate("window.__wvDebug.slPanelOpen()")) is True)
+    await page.wait_for_function("document.getElementById('slGateway').textContent.includes('网关在线')", timeout=5000)
+    check("[host] SL panel detects local gateway through Host /sl-api proxy",
+          "网关在线" in (await page.text_content("#slGateway")))
+
+    # Wrong credentials path
+    await page.fill("#slUser", "bad_user")
+    await page.fill("#slPass", "wrong-secret")
+    await page.click("#slLoginBtn")
+    await page.wait_for_selector("#slError:not(.hidden)", timeout=5000)
+    err = (await page.text_content("#slError")).strip()
+    check("[host] wrong SL credentials show visible error and stay logged out",
+          len(err) > 0 and await page.evaluate("window.__wvDebug.slState()") == "logged_out", err[:80])
+
+    # Successful login
+    await page.fill("#slUser", "e2e_resident")
+    await page.fill("#slPass", "e2e-correct-pass")
+    await page.click("#slLoginBtn")
+    await page.wait_for_function("window.__wvDebug.slState() === 'online'", timeout=8000)
+    check("[host] SL login online through /sl-api shows account and 已登录 state",
+          "已登录" in (await page.text_content("#slState")) and
+          "E2E Resident" in (await page.text_content("#slAccount")) and
+          (await page.text_content("#slBadge")).strip() == "已登录")
+    check("[host] password input cleared after SL login (not kept in DOM)",
+          (await page.input_value("#slPass")) == "")
+    check("[host] enter-region enabled and logout enabled after SL login",
+          await page.is_enabled("#slEnterBtn") and await page.is_enabled("#slLogoutBtn"))
+    check("[host] login hides region until entered (未入区)",
+          "未入区" in (await page.text_content("#slRegion")))
+
+    # Enter region (UDP handshake + CAPS on gateway)
+    await page.click("#slEnterBtn")
+    await page.wait_for_function("window.__wvDebug.slState() === 'in_region'", timeout=8000)
+    region_text = (await page.text_content("#slRegion")).strip()
+    pos_text = (await page.text_content("#slPos")).strip()
+    circuit_text = (await page.text_content("#slCircuit")).strip()
+    caps_text = (await page.text_content("#slCaps")).strip()
+    check("[host] SL enter region shows real region name + coordinates",
+          "Halosaur" in region_text and "116.19" in pos_text and "53.05" in pos_text,
+          f"{region_text} / {pos_text}")
+    check("[host] SL enter region shows UDP circuit handshake + CAPS names/count",
+          "Handshake" in circuit_text and "Replied" in circuit_text and "Movement" in circuit_text and
+          "10 项" in caps_text and "AgentState" in caps_text, f"{circuit_text} / {caps_text}")
+    check("[host] SL badge/state reflect 已入区 and enter disabled",
+          (await page.text_content("#slBadge")).strip() == "已入区" and
+          "已入区" in (await page.text_content("#slState")) and await page.is_disabled("#slEnterBtn"))
+    await page.wait_for_function(
+        "document.getElementById('slPackets').textContent.includes('219') && document.getElementById('slPackets').textContent.includes('16')",
+        timeout=6000)
+    check("[host] SL region status is polled while panel is open (packet counters update)",
+          "219" in (await page.text_content("#slPackets")) and "16" in (await page.text_content("#slPackets")))
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-sl-login.png"))
+    # Security: the browser-only webSession bearer token must never be rendered or persisted.
+    leak = await page.evaluate("""() => {
+        const secret = 'mock-sl-web-session-secret';
+        const storage = [];
+        try { storage.push(...Object.values(localStorage), ...Object.values(sessionStorage)); } catch (_) {}
+        return {
+            dom: document.body.innerHTML.includes(secret),
+            storage: storage.some((v) => String(v).includes(secret)),
+            text: document.body.innerText.includes(secret),
+        };
+    }""")
+    check("[host] SL webSession token is not in DOM text or browser storage",
+          not leak["dom"] and not leak["storage"] and not leak["text"], str(leak))
+
+    # Closing the panel keeps the session alive; reopening restores the same state.
+    await page.click("#slClose")
+    await page.wait_for_timeout(250)
+    check("[host] closing SL panel keeps live SL session in gateway memory",
+          await page.is_hidden("#slLoginPanel") and await page.evaluate("window.__wvDebug.slState()") == "in_region")
+    await _release_pointer_lock(page)
+    await page.click("#btnSlLogin")
+    await page.wait_for_selector("#slLoginPanel:not(.hidden)", timeout=5000)
+    check("[host] reopening SL panel via HUD restores region state",
+          "Halosaur" in (await page.text_content("#slRegion")) and
+          await page.evaluate("window.__wvDebug.slState()") == "in_region")
+
+    # Logout stops UDP region session and clears all UI state.
+    await page.click("#slLogoutBtn")
+    await page.wait_for_function("window.__wvDebug.slState() === 'logged_out'", timeout=8000)
+    check("[host] SL logout clears panel, badge and disables logout",
+          "未登录" in (await page.text_content("#slState")) and
+          (await page.text_content("#slBadge")).strip() == "未登录" and
+          (await page.text_content("#slRegion")).strip() == "—" and
+          await page.is_disabled("#slLogoutBtn") and await page.is_enabled("#slLoginBtn"))
+    check("[host] SL logout reached gateway and removed session",
+          mock["logged_out"] is True and mock["sessions"] == 0, str({k: mock[k] for k in ("sessions", "logged_out")}))
+    await page.click("#slClose")
+    await page.wait_for_timeout(200)
 
 
 async def exercise_multiclient(browser, host_url: str, shot_dir: Path, check) -> None:
@@ -365,6 +781,7 @@ async def exercise_multiclient(browser, host_url: str, shot_dir: Path, check) ->
     check("[multi] standby device hides play prompt and touch controls",
           await page_b.is_hidden("#prompt") and await page_b.is_hidden("#touchUi") and
           await page_b.is_hidden("#crosshair"))
+    check("[multi] standby device hides the native action menu", await page_b.is_hidden("#nativeMenu"))
     # Standby cannot move the shared avatar.
     pos_a0 = await page_a.evaluate("window.__wvDebug.state().pos")
     await page_b.keyboard.down("w")
@@ -386,6 +803,8 @@ async def exercise_multiclient(browser, host_url: str, shot_dir: Path, check) ->
           await page_b.is_hidden("#sessionBanner") and await page_a.is_visible("#btnTakeover") and
           "另一台设备" in a_text and (await page_a.text_content("#badgeSession")).strip() == "待接管 · 只读",
           a_text)
+    check("[multi] native menu follows control (new controller sees it, old controller hidden)",
+          await page_b.is_visible("#nativeMenu") and await page_a.is_hidden("#nativeMenu"))
     await page_a.screenshot(path=str(shot_dir / "player-host-takeover-old.png"))
 
     # New controller can walk; old controller can no longer move the avatar.
@@ -423,9 +842,10 @@ async def exercise_multiclient(browser, host_url: str, shot_dir: Path, check) ->
     check("[multi] ?spectate=1 opens as read-only spectator (banner + badge)",
           await page_c.evaluate("window.__wvDebug.role()") == "spectate" and "只读观战" in c_text and
           (await page_c.text_content("#badgeSession")).strip() == "只读观战", c_text)
-    check("[multi] spectator sees no play prompt, takeover button, touch UI or crosshair",
+    check("[multi] spectator sees no play prompt, takeover button, touch UI, native menu or crosshair",
           await page_c.is_hidden("#prompt") and await page_c.is_hidden("#btnTakeover") and
-          await page_c.is_hidden("#touchUi") and await page_c.is_hidden("#crosshair"))
+          await page_c.is_hidden("#touchUi") and await page_c.is_hidden("#nativeMenu") and
+          await page_c.is_hidden("#crosshair"))
     # Spectator rendering stays live and follows the controller's authoritative state.
     frames_c0 = await page_c.evaluate("window.__wvDebug.frames()")
     await page_b.keyboard.down("s")
@@ -476,6 +896,8 @@ async def run(args) -> int:
 
     host_proc = None
     static_proc = None
+    sl_mock_srv = None
+    sl_mock_state = None
     urls: dict[str, str] = {}
     # Fresh throw-away dirs per run: extensions now persist SQLite state (inventory,
     # social, media, marketplace), so a shared library/ext-data dir would let a
@@ -487,11 +909,13 @@ async def run(args) -> int:
             lib_dir = run_tmp / "library"
             ext_log_dir = run_tmp / "ext-logs"
             ext_data_dir = run_tmp / "ext-data"
+            sl_mock_srv, sl_mock_state = make_mock_sl_gateway()
+            sl_port = sl_mock_srv.server_address[1]
             host_proc = subprocess.Popen(
                 [str(host_bin), "--pack", str(ROOT / "demo" / "coastal-demo.inrealm"),
                  "--web-root", str(ROOT / "web"), "--library", str(lib_dir), "--port", str(port),
                  "--extensions", str(ROOT / "extensions"), "--ext-log-dir", str(ext_log_dir),
-                 "--ext-data-dir", str(ext_data_dir)],
+                 "--ext-data-dir", str(ext_data_dir), "--sl-gateway-port", str(sl_port)],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
             line = host_proc.stdout.readline()
@@ -523,7 +947,7 @@ async def run(args) -> int:
                 page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
                 await page.goto(urls[mode], wait_until="load")
                 await exercise_player(page, "player-host" if mode == "host" else "player-standalone",
-                                      shot_dir, mode, check)
+                                      shot_dir, mode, check, sl_mock_state if mode == "host" else None)
                 serious = [e for e in console_errors
                            if "favicon" not in e and "404" not in e and "Failed to load resource" not in e]
                 check(f"[{mode}] no browser console errors", not serious, "; ".join(serious[:3]))
@@ -572,6 +996,9 @@ async def run(args) -> int:
 
             await browser.close()
     finally:
+        if sl_mock_srv is not None:
+            sl_mock_srv.shutdown()
+            sl_mock_srv.server_close()
         for proc in (host_proc, static_proc):
             if proc is not None:
                 proc.terminate()

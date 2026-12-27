@@ -38,6 +38,7 @@ export class ExtensionsPanel {
     this.data = null;
     this.busy = new Set(); // extension ids with an in-flight enable/disable
     this.shopBusy = false; // marketplace shop request (buy / cancel / deliver) in flight
+    this.copilotBusy = false; // read-only copilot analysis request in flight
     this.generation = 0;
     this.pollTimer = null;
 
@@ -87,7 +88,7 @@ export class ExtensionsPanel {
     if (want) {
       this.refresh();
       this.pollTimer = setInterval(() => {
-        if (this.open && !this.busy.size && !this.shopBusy && document.visibilityState === 'visible') this.refresh(true);
+        if (this.open && !this.busy.size && !this.shopBusy && !this.copilotBusy && document.visibilityState === 'visible') this.refresh(true);
       }, 2500);
     } else {
       clearInterval(this.pollTimer);
@@ -102,19 +103,57 @@ export class ExtensionsPanel {
     return this.setOpen(want);
   }
 
+  _extensionSignature(data = this.data) {
+    const exts = data?.extensions || [];
+    return JSON.stringify(exts.map((e) => [e.id, e.state, e.pid ?? null, e.port ?? null, e.lastPid ?? null,
+      e.lastSignal ?? null, e.lastExitCode ?? null, e.lastError ?? null]));
+  }
+
   async refresh(silent = false) {
     if (this.standalone) {
       this._renderStandalone();
       return;
     }
-    if (silent && this.shopBusy) return; // never rebuild the panel under a shop click
+    if (silent && (this.shopBusy || this.copilotBusy)) return; // never rebuild under shop/copilot interaction
     if (!silent) this._renderLoading();
     try {
-      this.data = await this._fetchJson('/api/extensions');
+      const before = this._extensionSignature();
+      const next = await this._fetchJson('/api/extensions');
+      const changed = this._extensionSignature(next) !== before;
+      this.data = next;
       this.onChange(this.data);
-      this._render();
+      // Silent 2.5s polling only rebuilds when an extension state/process actually
+      // changed; rebuilding every tick would detach an in-progress copilot output
+      // or marketplace shop UI mid-interaction.
+      if (!silent || changed || !this.body?.querySelector('.ext-card')) this._render();
     } catch (err) {
       if (!silent) this._renderError(err.message || String(err));
+    }
+  }
+
+  // Native menu entry: open the panel and make sure the requested extension is
+  // running (used by Me → Inventory… / Marketplace listings…,
+  // Communicate → Friends / Groups).
+  async openAndEnable(id, label = '') {
+    this.setOpen(true);
+    if (this.standalone) {
+      this.onToast('此能力需要 C++ Host 扩展运行时（standalone 模式不可用）', 3200);
+      return false;
+    }
+    try {
+      await this._fetchJson(`/api/extensions/${encodeURIComponent(id)}/enable`, { method: 'POST' });
+      await this.refresh(true);
+      const card = this.body?.querySelector(`.ext-card[data-ext-id="${id}"]`);
+      card?.scrollIntoView?.({ block: 'nearest' });
+      if (card) {
+        card.classList.add('ext-card-flash');
+        setTimeout(() => card.classList.remove('ext-card-flash'), 1200);
+      }
+      this.onToast(`已打开「${label || id}」扩展`, 2400);
+      return true;
+    } catch (err) {
+      this.onToast(`无法启用扩展「${label || id}」：${err.message || err}`, 3800);
+      return false;
     }
   }
 
@@ -319,6 +358,7 @@ export class ExtensionsPanel {
       return;
     }
     for (const b of buttons) b.disabled = true;
+    this.copilotBusy = true;
     out.classList.remove('bad', 'ok');
     out.dataset.kind = '';
     out.textContent = kind === 'summary' ? '只读副驾正在总结最近聊天…' : '只读副驾正在按当前位置推荐交互点…';
@@ -370,6 +410,7 @@ export class ExtensionsPanel {
       out.classList.add('bad');
       out.textContent = `副驾分析失败：${err.message || err}`;
     } finally {
+      this.copilotBusy = false;
       for (const b of buttons) b.disabled = false;
     }
   }

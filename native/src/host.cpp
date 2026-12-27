@@ -641,17 +641,25 @@ Host::HttpResponse Host::routeHttp(const HttpRequest& req)
     // POST /api/session/takeover is the only core POST: it switches which
     // already-connected device owns the controller role (still token-guarded).
     const bool isTakeoverPath = req.path == "/api/session/takeover";
+    // /sl-api/* proxies the local Python Second Life gateway. Only the fixed
+    // login/logout/enter endpoints accept POST; no arbitrary gateway paths.
+    const bool isSlApiPath = startsWith(req.path, "/sl-api/");
+    const bool isSlPostPath = req.path == "/sl-api/sl/login" ||
+                              req.path == "/sl-api/sl/enter" ||
+                              req.path == "/sl-api/sl/logout";
     if (req.method != "GET" && req.method != "HEAD" &&
-        !(req.method == "POST" && (isExtensionsPath || isExtProxyPath || isTakeoverPath))) {
-        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only (only /api/extensions/*, /ext/* and /api/session/takeover accept POST)\"}");
+        !(req.method == "POST" && (isExtensionsPath || isExtProxyPath || isTakeoverPath || isSlPostPath))) {
+        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only (only /api/extensions/*, /ext/*, /api/session/takeover and /sl-api/sl/{login,enter,logout} accept POST)\"}");
     }
-    if (startsWith(req.path, "/api/") || startsWith(req.path, "/assets/") || startsWith(req.path, "/ext/")) {
+    if (startsWith(req.path, "/api/") || startsWith(req.path, "/assets/") ||
+        startsWith(req.path, "/ext/") || isSlApiPath) {
         const auto th = req.headers.find("x-webviewer-token");
         const std::string hdr = th != req.headers.end() ? th->second : std::string();
         if (!tokenAuthorized(hdr, req.query)) return jsonResponse(401, "{\"error\":\"unauthorized\"}");
     }
     if (isExtensionsPath) return handleExtensionApi(req);
     if (startsWith(req.path, "/ext/")) return proxyExtension(req);
+    if (isSlApiPath) return proxySlGateway(req);
     if (req.path == "/favicon.ico") {
         HttpResponse r;
         r.status = 204;
@@ -826,6 +834,51 @@ Host::HttpResponse Host::proxyExtension(const HttpRequest& req)
     r.body = std::move(mr.body);
     r.extra_headers.emplace_back("Cache-Control", "no-store");
     r.extra_headers.emplace_back("X-WebViewer-Extension", id);
+    return r;
+}
+
+// Reverse proxy for the local Python Second Life gateway: browser talks only
+// to the token-guarded host (/sl-api/*), host forwards to loopback gateway.
+Host::HttpResponse Host::proxySlGateway(const HttpRequest& req)
+{
+    if (options_.sl_gateway_port <= 0) {
+        return jsonResponse(503, "{\"error\":\"sl_gateway_disabled\",\"message\":\"Second Life login gateway proxy is disabled\"}");
+    }
+    // Only the gateway's documented API surface is reachable.
+    static const char* kGetPaths[] = {"/health", "/sl/session/status", "/sl/region/status"};
+    static const char* kPostPaths[] = {"/sl/login", "/sl/enter", "/sl/logout"};
+    const std::string suffix = req.path.substr(std::strlen("/sl-api"));
+    bool allowed = false;
+    if (req.method == "GET" || req.method == "HEAD") {
+        for (const char* p : kGetPaths) if (suffix == p) allowed = true;
+    } else if (req.method == "POST") {
+        for (const char* p : kPostPaths) if (suffix == p) allowed = true;
+    }
+    if (!allowed) return jsonResponse(404, "{\"error\":\"not_found\"}");
+
+    std::string target = suffix;
+    if (!req.query.empty()) target += "?" + req.query;
+    std::vector<std::pair<std::string, std::string>> headers;
+    if (const auto it = req.headers.find("content-type"); it != req.headers.end() && it->second.size() <= 128) {
+        headers.emplace_back("Content-Type", it->second);
+    } else if (req.method == "POST") {
+        headers.emplace_back("Content-Type", "application/json");
+    }
+    headers.emplace_back("Accept", "application/json");
+
+    SimpleHttpResponse mr;
+    std::string gw_err;
+    // /sl/enter waits for UDP RegionHandshake + CAPS; allow up to 40s.
+    const int timeout_ms = suffix == "/sl/enter" ? 40000 : (suffix == "/sl/login" ? 25000 : 5000);
+    if (!loopbackHttpRequest(options_.sl_gateway_port, req.method, target, headers, req.body, mr, gw_err, timeout_ms)) {
+        return jsonResponse(503, "{\"error\":\"sl_gateway_unreachable\",\"message\":\"Second Life login gateway is not running on 127.0.0.1:"
+                                     + std::to_string(options_.sl_gateway_port) + "\"}");
+    }
+    HttpResponse r;
+    r.status = mr.status;
+    r.content_type = mr.content_type.empty() ? "application/json; charset=utf-8" : mr.content_type;
+    r.body = std::move(mr.body);
+    r.extra_headers.emplace_back("Cache-Control", "no-store");
     return r;
 }
 

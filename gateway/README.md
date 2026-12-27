@@ -32,6 +32,35 @@ Login flow responses (`ok` true/false):
   `read_critical` flags, or surface the update requirement.
 * `failed` — carries `reason` (`key`, `presence`, `connect`, …).
 
+## WebViewer Host proxy + browser panel
+
+The browser never calls this gateway directly. The C++ host exposes a
+token-guarded `/sl-api/*` reverse proxy (default target `127.0.0.1:8789`,
+configurable with `webviewer-host --sl-gateway-port <n>`, `0` disables it):
+
+| Host path | Gateway path | Methods |
+|---|---|---|
+| `/sl-api/health` | `/health` | GET |
+| `/sl-api/sl/login` | `/sl/login` | POST |
+| `/sl-api/sl/enter` | `/sl/enter` | POST (host timeout 40 s for UDP + CAPS) |
+| `/sl-api/sl/logout` | `/sl/logout` | POST |
+| `/sl-api/sl/session/status` | `/sl/session/status` | GET |
+| `/sl-api/sl/region/status` | `/sl/region/status` | GET |
+
+Start both on the PC host:
+
+```bash
+python3 gateway/sl_login_gateway.py --port 8789
+./build/native/webviewer-host --pack demo/coastal-demo.inrealm --web-root web --port 8040
+```
+
+Then open the page → HUD **SL 登录** (or native menu **World → Sign In to
+InRealm…**) → enter SL username/password → **登录** → **进入区域**. The panel
+shows the real region name, position, UDP circuit flags, CAPS count/names and
+packet counters (`/sl/region/status` polled every 1.5 s while open). Passwords
+are cleared from the input after login; `webSession` remains in page memory
+only (never localStorage/sessionStorage/DOM).
+
 ## Security
 
 * Password/token/mfa_hash are forwarded only to Linden's login endpoint; never

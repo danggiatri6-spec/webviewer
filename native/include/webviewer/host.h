@@ -43,6 +43,10 @@ struct HostOptions {
     std::string extensions_dir;
     std::string ext_log_dir;  // empty = $XDG_RUNTIME_DIR/webviewer-ext or /tmp/webviewer-ext-<uid>
     std::string ext_data_dir; // empty = $XDG_DATA_HOME/webviewer/ext-data or ~/.local/share/webviewer/ext-data
+    // Local Python Second Life login/region gateway (gateway/sl_login_gateway.py).
+    // The browser only talks to the host under /sl-api/*; the host reverse-proxies
+    // to this loopback port. 0 disables the proxy (503 sl_gateway_disabled).
+    int sl_gateway_port{8789};
 };
 
 class Host {
@@ -99,6 +103,7 @@ private:
 
     HttpResponse handleExtensionApi(const HttpRequest& req);
     HttpResponse proxyExtension(const HttpRequest& req);
+    HttpResponse proxySlGateway(const HttpRequest& req);
     void handleAcceptedConnection(int fd);
     bool readHttpRequest(int fd, HttpRequest& out);
     HttpResponse routeHttp(const HttpRequest& req);
