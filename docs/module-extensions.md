@@ -189,7 +189,7 @@ extensions/
 
 ```bash
 cmake --build build
-ctest --test-dir build --output-on-failure            # webviewer_tests (326 checks) + extensions_unit (5 suites, 62 tests)
+ctest --test-dir build --output-on-failure            # webviewer_tests (326 checks) + extensions_unit (5 suites, 74 tests)
 timeout 90 node tests/e2e_extensions.mjs              # 扩展协议 e2e（67 项断言）
 timeout 420 python3 tests/browser_e2e.py --mode both  # 含面板交互 + 截图（host & standalone，每次运行使用全新临时目录）
 ```
