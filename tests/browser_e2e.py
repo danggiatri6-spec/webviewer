@@ -225,6 +225,44 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
     await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/4'", timeout=5000)
     await page.screenshot(path=str(shot_dir / f"{shot_prefix}-extensions-off.png"))
 
+    # ---- marketplace: toggle ON -> mini shop (listings, buy, deliver) ----
+    await page.locator('.ext-card[data-ext-id="marketplace"] input[data-role="toggle"]').click()
+    await page.wait_for_selector('.ext-card[data-ext-id="marketplace"][data-state="running"]', timeout=9000)
+    mkt_pid_text = await page.text_content('.ext-card[data-ext-id="marketplace"] .ext-state-detail')
+    mkt_pid = int(mkt_pid_text.split("PID ")[1].split(" ")[0])
+    check("[host] toggle ON spawns marketplace sidecar (PID alive)", pid_alive(mkt_pid), f"pid {mkt_pid}")
+    lipstick = '.mkt-row[data-listing-id="b2000000-0000-4000-8000-000000000004"]'
+    await page.wait_for_selector(lipstick, timeout=9000)
+    check("[host] marketplace card mounts mini shop with all 5 active listings",
+          await page.locator(".mkt-row").count() == 5)
+    wallet_before = (await page.text_content(".mkt-wallet")).strip()
+    check("[host] shop shows sandbox wallet L$5000", "L$5000" in wallet_before, wallet_before)
+    await page.wait_for_function(
+        "document.querySelector('.ext-card[data-ext-id=\"marketplace\"] .ext-detail')?.textContent.includes('接口已连通')",
+        timeout=8000)
+    await page.locator(f'{lipstick} button[data-action="buy"]').click()
+    await page.wait_for_function("document.querySelector('.mkt-wallet')?.textContent.includes('4820')", timeout=9000)
+    toast_buy = (await page.text_content("#toast")).strip()
+    check("[host] clicking 购买 posts sandbox order, debits wallet and delivers",
+          "已购买「Matte Lipstick Set」" in toast_buy and "扣款 L$180" in toast_buy and "库存已同步" in toast_buy, toast_buy[:80])
+    check("[host] shop wallet updated to L$4820 after purchase",
+          "L$4820" in (await page.text_content(".mkt-wallet")), (await page.text_content(".mkt-wallet")))
+    # seed paid order #3 has a 投递 button; clicking it runs Direct Delivery into inventory
+    seed_order = '.mkt-order[data-order-id="0d000000-0000-4000-8000-000000000003"]'
+    await page.wait_for_selector(f'{seed_order} button[data-action="deliver"]', timeout=9000)
+    await page.locator(f'{seed_order} button[data-action="deliver"]').click()
+    await page.wait_for_selector(f'{seed_order}[data-status="delivered"]', timeout=9000)
+    seed_text = await page.text_content(seed_order)
+    check("[host] clicking 投递 delivers the paid order and syncs inventory",
+          "已投递" in seed_text and "库存已同步" in seed_text, seed_text[:90])
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-marketplace.png"))
+
+    await page.locator('.ext-card[data-ext-id="marketplace"] input[data-role="toggle"]').click()
+    await page.wait_for_selector('.ext-card[data-ext-id="marketplace"][data-state="stopped"]', timeout=9000)
+    await page.wait_for_timeout(300)
+    check("[host] toggling marketplace OFF really kills its sidecar", not pid_alive(mkt_pid), f"pid {mkt_pid}")
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/4'", timeout=5000)
+
     await page.click("#extClose")
     await page.wait_for_timeout(250)
     check("[host] close button hides extension panel", await page.is_hidden("#extPanel"))

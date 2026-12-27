@@ -36,6 +36,7 @@ export class ExtensionsPanel {
     this.open = false;
     this.data = null;
     this.busy = new Set(); // extension ids with an in-flight enable/disable
+    this.shopBusy = false; // marketplace shop request (buy / cancel / deliver) in flight
     this.generation = 0;
     this.pollTimer = null;
 
@@ -85,7 +86,7 @@ export class ExtensionsPanel {
     if (want) {
       this.refresh();
       this.pollTimer = setInterval(() => {
-        if (this.open && !this.busy.size && document.visibilityState === 'visible') this.refresh(true);
+        if (this.open && !this.busy.size && !this.shopBusy && document.visibilityState === 'visible') this.refresh(true);
       }, 2500);
     } else {
       clearInterval(this.pollTimer);
@@ -105,6 +106,7 @@ export class ExtensionsPanel {
       this._renderStandalone();
       return;
     }
+    if (silent && this.shopBusy) return; // never rebuild the panel under a shop click
     if (!silent) this._renderLoading();
     try {
       this.data = await this._fetchJson('/api/extensions');
@@ -258,7 +260,167 @@ export class ExtensionsPanel {
       detail.textContent = ext.lastError;
     }
     if (detail.textContent) card.appendChild(detail);
+
+    // Marketplace running: mount the small sandbox shop (listings + buy + order actions).
+    if (ext.id === 'marketplace' && ext.state === 'running' && !busy) {
+      const shop = el('div', 'mkt-shop');
+      shop.dataset.shop = 'marketplace';
+      card.appendChild(shop);
+      this._renderShop(shop);
+    }
     return card;
+  }
+
+  // ---- marketplace mini shop (sandbox 下单 → 扣款 → Direct Delivery) ----
+  async _renderShop(shopEl) {
+    // NOTE: called while the card is still being built (not yet attached), so only
+    // bail on null here; isConnected is checked again after the network round-trip.
+    if (!shopEl) return;
+    let listings;
+    let orders;
+    let wallet;
+    try {
+      [listings, orders, wallet] = await Promise.all([
+        this._fetchJson('/ext/marketplace/listings'),
+        this._fetchJson('/ext/marketplace/orders'),
+        this._fetchJson('/ext/marketplace/wallet'),
+      ]);
+    } catch (err) {
+      if (!shopEl.isConnected) return;
+      shopEl.textContent = '';
+      shopEl.appendChild(el('div', 'ext-placeholder bad', `商城接口不可用：${err.message || err}`));
+      return;
+    }
+    if (!shopEl.isConnected) return;
+
+    const titles = new Map((listings.listings || []).map((l) => [l.id, l.title]));
+    const active = (listings.listings || []).filter((l) => l.status === 'active');
+    const recent = [...(orders.orders || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 4);
+
+    shopEl.textContent = '';
+    const head = el('div', 'mkt-shop-head');
+    head.appendChild(el('span', 'mkt-shop-title', '🛒 商城 · 沙盒 Direct Delivery'));
+    const walletEl = el('span', 'mkt-wallet', `沙盒钱包 ${wallet.currency || 'L$'}${wallet.balance}`);
+    walletEl.dataset.balance = String(wallet.balance);
+    head.appendChild(walletEl);
+    shopEl.appendChild(head);
+
+    const list = el('div', 'mkt-listings');
+    if (!active.length) list.appendChild(el('div', 'ext-placeholder', '没有在售挂牌'));
+    for (const l of active) {
+      const row = el('div', 'mkt-row');
+      row.dataset.listingId = l.id;
+      const info = el('div', 'mkt-info');
+      info.appendChild(el('div', 'mkt-title', l.title));
+      info.appendChild(el('div', 'mkt-sub', `L$${l.price} · ${l.category || 'general'} · ${l.seller || ''} · ★${l.rating}`));
+      row.appendChild(info);
+      const buy = el('button', 'mkt-btn primary', `购买 L$${l.price}`);
+      buy.type = 'button';
+      buy.dataset.action = 'buy';
+      buy.dataset.listingId = l.id;
+      buy.disabled = this.shopBusy;
+      buy.addEventListener('click', () => {
+        this._shopAct(shopEl, {
+          url: '/ext/marketplace/orders',
+          body: { listingId: l.id },
+          toast: (order) => {
+            const d = (order.deliveries && order.deliveries[0]) || {};
+            return `已购买「${l.title}」· 扣款 L$${order.totalPrice} · Direct Delivery → Received Items（${d.inventorySynced ? '库存已同步' : '库存待同步'}）`;
+          },
+        });
+      });
+      row.appendChild(buy);
+      list.appendChild(row);
+    }
+    shopEl.appendChild(list);
+
+    shopEl.appendChild(el('div', 'mkt-orders-title', `最近订单 · ${(orders.orders || []).length} 笔（沙盒余额 L$${wallet.balance}）`));
+    const orderList = el('div', 'mkt-orders');
+    const statusLabels = { pending: '待付款', paid: '已付款 · 待投递', delivering: '投递中', delivered: '已投递', cancelled: '已取消' };
+    for (const o of recent) {
+      const d = (o.deliveries && o.deliveries[0]) || {};
+      const row = el('div', 'mkt-order');
+      row.dataset.orderId = o.id;
+      row.dataset.status = o.status;
+      const info = el('div', 'mkt-info');
+      const titleLine = el('div', 'mkt-title');
+      titleLine.appendChild(document.createTextNode(titles.get(o.listingId) || `#${o.id.slice(0, 8)}`));
+      const badge = el('span', `mkt-badge ${o.status === 'delivered' ? 'ok' : o.status === 'cancelled' ? 'off' : 'wait'}`,
+        statusLabels[o.status] || o.status);
+      titleLine.appendChild(badge);
+      info.appendChild(titleLine);
+      let sub = `#${o.id.slice(0, 8)} · L$${o.totalPrice} · ${o.paymentRef || '未付款'}`;
+      if (o.status === 'delivered') sub += d.inventorySynced ? ' · 库存已同步' : ` · 库存未同步${d.inventoryError ? `（${d.inventoryError}）` : ''}`;
+      info.appendChild(el('div', 'mkt-sub', sub));
+      row.appendChild(info);
+
+      const actions = el('div', 'mkt-actions');
+      if (o.status === 'paid' || o.status === 'delivering') {
+        const deliver = el('button', 'mkt-btn', '投递');
+        deliver.type = 'button';
+        deliver.dataset.action = 'deliver';
+        deliver.disabled = this.shopBusy;
+        deliver.addEventListener('click', () => this._shopAct(shopEl, {
+          url: `/ext/marketplace/orders/${encodeURIComponent(o.id)}/deliver`,
+          toast: (order) => {
+            const dd = (order.deliveries && order.deliveries[0]) || {};
+            return `订单已投递 → Received Items（${dd.inventorySynced ? '库存已同步' : '库存待同步'}）`;
+          },
+        }));
+        actions.appendChild(deliver);
+      }
+      if (o.status === 'delivered' && !d.inventorySynced) {
+        const retry = el('button', 'mkt-btn', '重试写回');
+        retry.type = 'button';
+        retry.dataset.action = 'deliver';
+        retry.disabled = this.shopBusy;
+        retry.addEventListener('click', () => this._shopAct(shopEl, {
+          url: `/ext/marketplace/orders/${encodeURIComponent(o.id)}/deliver`,
+          toast: () => '已重新写回库存 Received Items',
+        }));
+        actions.appendChild(retry);
+      }
+      if (o.status === 'pending' || o.status === 'paid') {
+        const cancel = el('button', 'mkt-btn danger', '取消');
+        cancel.type = 'button';
+        cancel.dataset.action = 'cancel';
+        cancel.disabled = this.shopBusy;
+        cancel.addEventListener('click', () => this._shopAct(shopEl, {
+          url: `/ext/marketplace/orders/${encodeURIComponent(o.id)}/cancel`,
+          toast: (order) => `订单已取消 · 沙盒钱包退回 L$${order.totalPrice}`,
+        }));
+        actions.appendChild(cancel);
+      }
+      if (actions.childElementCount) row.appendChild(actions);
+      orderList.appendChild(row);
+    }
+    shopEl.appendChild(orderList);
+  }
+
+  async _shopAct(shopEl, { url, body = null, toast }) {
+    if (this.shopBusy) return;
+    this.shopBusy = true;
+    shopEl?.querySelectorAll('.mkt-btn').forEach((b) => { b.disabled = true; });
+    try {
+      const res = await this._fetchJson(url, {
+        method: 'POST',
+        headers: body ? { 'Content-Type': 'application/json' } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      this.onToast(toast ? toast(res) : '操作成功', 4200);
+    } catch (err) {
+      const code = err.body && err.body.error;
+      const detail = (err.body && (err.body.message || err.body.error)) || err.message || String(err);
+      let msg = detail;
+      if (code === 'insufficient_funds') msg = `沙盒余额不足（${detail}）`;
+      else if (code === 'live_mode_unavailable') msg = 'live 模式未开放，仅支持沙盒购买';
+      else if (code === 'listing_unlisted') msg = '该挂牌已下架';
+      else if (code === 'order_not_deliverable' || code === 'order_not_cancellable') msg = `订单状态已变化（${detail}）`;
+      this.onToast(`商城操作失败：${msg}`, 4600);
+    } finally {
+      this.shopBusy = false;
+      await this._renderShop(shopEl);
+    }
   }
 
   async _loadSummary(id, node, generation) {

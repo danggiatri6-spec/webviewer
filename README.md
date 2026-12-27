@@ -141,9 +141,9 @@ The `.inrealm` manifest schema cannot carry interaction data, so touchables, sea
 ## Tests
 
 ```bash
-ctest --test-dir build --output-on-failure          # native unit tests (14 cases, 326 checks) + extensions_unit (5 suites, 74 tests)
+ctest --test-dir build --output-on-failure          # native unit tests (14 cases, 326 checks) + extensions_unit (5 suites, 82 tests)
 timeout 90 node tests/e2e_protocol.mjs               # host REST + WS protocol e2e (incl. token case)
-timeout 90 node tests/e2e_extensions.mjs             # extension runtime e2e (67 checks: spawn, proxy, kill, autostart, token, marketplace read + sandbox write pipeline)
+timeout 90 node tests/e2e_extensions.mjs             # extension runtime e2e (77 checks: spawn, proxy, kill, autostart, token, marketplace read + sandbox write pipeline, inventory Received Items write-back)
 timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five actions + extension panel + mobile, host & standalone (fresh temp dirs per run)
 ```
 
@@ -169,7 +169,7 @@ timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five a
 ## Scope & honest limitations
 
 - Verified on Linux x86_64 only (no MSVC build, no Windows run); browser e2e runs under SwiftShader software GL (≈1–5 fps in headless CI — movement is driven by the 33 ms sampler, not by frame rate).
-- No Second Life login, no real region connection, no avatars (first-person camera only), no audio/voice, no Creator mode. The `inventory` / `social` / `media` / `marketplace` extensions are local-data sidecars (SQLite-seeded demo libraries aligned with SL domain models) to exercise the plug-and-play module runtime — they are not wired to a live SL session yet (marketplace read + sandbox write API work end-to-end; `live` orders return `400 live_mode_unavailable` and delivered `inventoryItemId` is recorded in marketplace's own delivery table, not yet written into the inventory sidecar's DB).
+- No Second Life login, no real region connection, no avatars (first-person camera only), no audio/voice, no Creator mode. The `inventory` / `social` / `media` / `marketplace` extensions are local-data sidecars (SQLite-seeded demo libraries aligned with SL domain models) to exercise the plug-and-play module runtime — they are not wired to a live SL session yet (marketplace read + sandbox write API work end-to-end; `live` orders return `400 live_mode_unavailable`. Each sandbox Direct Delivery writes the new item (same `inventoryItemId`) into the inventory sidecar's `Received Items` inbox folder (WAL SQLite, best-effort with `inventorySynced` / `inventoryError` and retry via `POST /orders/<id>/deliver`), and the marketplace card in the extensions panel ships a small sandbox shop: buy → wallet debit → deliver / cancel).
 - Standalone mode prefers the WASM shared core (`web/wasm/wvcore.wasm`, built from the same C++ sources); chat, the sandbox wallet (`localStorage`) and UI remain JS. `LocalHost.js` still contains a pure-JS simulation used only when WASM cannot load (no WebAssembly / file missing).
 - WASM core memory: the `.inrealm` pack is copied into Emscripten MEMFS at startup; large real-world packs will increase download size and startup time (demo pack: 106 KB).
 - The `.inrealm` demo pack is procedural (`tools/make_demo_pack.py`), not a captured SL region; arbitrary packs work as long as they follow the v2 `.inrealm` layout and reference PNG/GLB assets.
