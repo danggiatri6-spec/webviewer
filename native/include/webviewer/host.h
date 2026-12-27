@@ -69,6 +69,13 @@ private:
         int fd{-1};
         bool handshaken{false};
         bool close_after_flush{false};
+        // Multi-client session layer (#1 無頭常駐 + 跨端接管): every connection
+        // carries a stable id and a role. Only the single "controller" may send
+        // movement / chat / touch / sit / pay; "standby" is a second device that
+        // can take over; "spectate" is a read-only share link that never can.
+        std::string client_id;
+        std::string role{"standby"};
+        bool spectate_requested{false};
         std::vector<uint8_t> inbuf;
         std::string fragment;
         uint8_t fragment_opcode{0};
@@ -108,9 +115,21 @@ private:
     void tick(float dt);
     bool sendAll(int fd, const char* data, size_t len);
     static bool sendAllTimeout(int fd, const char* data, size_t len, int timeout_ms);
-    json::Value buildHelloOk() const;
+    json::Value buildHelloOk(const WsClient& client) const;
     json::Value buildState() const;
     json::Value buildError(const std::string& code, const std::string& message) const;
+
+    // Session layer: controller election, cross-device takeover (WS message +
+    // POST /api/session/takeover), read-only spectator connections.
+    WsClient* findClient(const std::string& client_id);
+    const WsClient* findController() const;
+    bool hasController() const;
+    void assignRoleOnHello(WsClient& client, bool request_spectate);
+    bool performTakeover(WsClient& client);
+    void broadcastSession(const std::string& reason, const std::string& message_for_new_controller,
+                          const std::string& message_for_others);
+    json::Value buildSessionInfo() const;
+    HttpResponse handleSessionTakeover(const HttpRequest& req);
 
     // Player-mode interaction handlers (all authority stays in the host).
     void handleChat(WsClient& client, const json::Value& msg);
@@ -146,6 +165,7 @@ private:
     std::atomic<bool> stop_{false};
     bool running_{false};
     std::vector<WsClient> clients_;
+    uint64_t next_client_seq_{0};
     double server_time_ms_{0.0};
 };
 

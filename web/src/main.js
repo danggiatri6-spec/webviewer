@@ -20,7 +20,11 @@ const hud = new Hud();
 const canvas = document.getElementById('view');
 
 // ---- Access token (only needed when the host is bound to a LAN address) ----
-const urlToken = new URLSearchParams(location.search).get('token') || '';
+const urlParams = new URLSearchParams(location.search);
+const urlToken = urlParams.get('token') || '';
+// ?spectate=1 = read-only spectator link (免安装围观 / 只读观战): receives
+// state + chat only, the host rejects input/chat/touch/sit/stand/pay/takeover.
+const SPECTATE = urlParams.get('spectate') === '1';
 if (urlToken) {
   try { sessionStorage.setItem('wv_token', urlToken); } catch (_) { /* ignore */ }
 }
@@ -108,7 +112,7 @@ async function boot() {
         hud.setHint('');
       } else {
         refreshInputEnabled();
-        if (ready && started && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
+        if (ready && started && canControl() && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
       }
     },
   });
@@ -137,6 +141,11 @@ async function boot() {
   let pocketMode = false; // Pocket Mode: 3D render loop stopped, WS/chat kept alive
   let pocketAuto = false; // entered automatically (tab hidden), so exit on visible
   let rafId = 0;
+  // Multi-client session (#1): only 'controller' can act; 'standby' is another
+  // device that can click 接管控制权; 'spectate' is permanently read-only.
+  let myRole = SPECTATE ? 'spectate' : 'controller';
+  let myClientId = '';
+  let controllerClientId = '';
 
   const chatForm = document.getElementById('chatForm');
   const chatInput = document.getElementById('chatInput');
@@ -154,10 +163,21 @@ async function boot() {
     return chatOpen || !!payTarget || extensions.isOpen;
   }
 
+  const canControl = () => myRole === 'controller';
+
   function refreshInputEnabled() {
-    input.setEnabled(ready && !uiBusy() && !pocketMode);
+    const control = canControl();
+    input.setEnabled(ready && !uiBusy() && !pocketMode && control);
     if (ready && !input.isTouch) {
-      hud.setPromptVisible(!input.pointerLocked && !uiBusy());
+      hud.setPromptVisible(control && !input.pointerLocked && !uiBusy());
+    }
+    if (!control) {
+      hud.setPromptVisible(false);
+      hud.setTouchVisible(false);
+      hud.setCrosshairVisible(false);
+    } else if (ready) {
+      hud.setCrosshairVisible(!input.isTouch);
+      hud.setTouchVisible(input.isTouch);
     }
   }
 
@@ -167,10 +187,32 @@ async function boot() {
     hud.hideLoading();
     hud.setState(lastState);
     hud.setChatVisible(true);
-    hud.setCrosshairVisible(!input.isTouch);
-    hud.setTouchVisible(input.isTouch);
-    hud.setPromptVisible(!input.isTouch && !input.pointerLocked);
+    hud.setCrosshairVisible(!input.isTouch && canControl());
+    hud.setTouchVisible(input.isTouch && canControl());
+    hud.setPromptVisible(canControl() && !input.isTouch && !input.pointerLocked);
     refreshInputEnabled();
+  }
+
+  function applySessionRole(role, info = {}) {
+    const prev = myRole;
+    myRole = role === 'controller' || role === 'standby' || role === 'spectate' ? role : 'controller';
+    if (typeof info.clientId === 'string') myClientId = info.clientId;
+    if (typeof info.controllerClientId === 'string') controllerClientId = info.controllerClientId;
+    document.body.dataset.role = myRole;
+    hud.setSessionRole(myRole);
+    if (myRole !== 'controller') {
+      if (document.pointerLockElement) document.exitPointerLock();
+      if (chatOpen) closeChat();
+      if (payTarget) {
+        payTarget = null;
+        payModal.classList.add('hidden');
+      }
+    }
+    refreshInputEnabled();
+    if (prev !== 'controller' && myRole === 'controller' && ready && started && !pocketMode &&
+        !input.isTouch && !uiBusy()) {
+      input.requestPointerLock();
+    }
   }
 
   // ---- Pay modal ----
@@ -179,7 +221,7 @@ async function boot() {
     payModal.classList.add('hidden');
     payAmount.blur();
     refreshInputEnabled();
-    if (ready && started && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
+    if (ready && started && canControl() && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
   }
 
   function openPayModal(target) {
@@ -281,7 +323,7 @@ async function boot() {
     hud.setPocket(false);
     startRenderLoop();
     refreshInputEnabled();
-    if (ready && started && !input.isTouch && !uiBusy()) input.requestPointerLock();
+    if (ready && started && canControl() && !input.isTouch && !uiBusy()) input.requestPointerLock();
   }
 
   document.getElementById('btnPocket')?.addEventListener('click', () => {
@@ -309,6 +351,10 @@ async function boot() {
   // ---- Chat ----
   function openChat() {
     if (!started || chatOpen || payTarget) return;
+    if (!canControl()) {
+      hud.toast(myRole === 'spectate' ? '只读观战模式不能发言' : '本端只读，请先接管控制权再操作');
+      return;
+    }
     chatOpen = true;
     chatPanel.classList.remove('hidden');
     chatForm.classList.remove('hidden');
@@ -326,7 +372,7 @@ async function boot() {
     chatForm.classList.add('hidden');
     chatInput.blur();
     refreshInputEnabled();
-    if (ready && started && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
+    if (ready && started && canControl() && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
   }
 
   chatForm.addEventListener('submit', (e) => {
@@ -436,8 +482,16 @@ async function boot() {
       world.setSpawn(msg.spawn);
       hud.setReconnect(false);
       hud.setNet('ok');
+      const s = msg.session || {};
+      applySessionRole(s.role || (SPECTATE ? 'spectate' : 'controller'), s);
       hud.showHud(true);
       finishLoadingIfReady();
+    },
+    onSession: (msg) => {
+      if (myRole !== 'controller' && msg.role === 'controller') {
+        hud.toast(msg.message || '已接管控制权', 2600);
+      }
+      if (typeof msg.role === 'string') applySessionRole(msg.role, msg);
     },
     onState: (msg) => {
       lastState = msg;
@@ -447,6 +501,10 @@ async function boot() {
     onError: (code, message) => {
       if (code === 'bad_chat' || code === 'chat_too_fast') {
         hud.toast(code === 'chat_too_fast' ? '发言太快了，稍等片刻' : '消息内容无效');
+        return;
+      }
+      if (code === 'not_controller' || code === 'spectator_read_only') {
+        hud.toast(message || (code === 'spectator_read_only' ? '只读观战模式不能操作' : '本端只读，请先接管控制权'), 3200);
         return;
       }
       hud.toast(`Host 拒绝（${code}）：${message}`);
@@ -529,8 +587,11 @@ async function boot() {
     }
     net = new LocalHost(bundle, handlers, core);
   } else {
-    const q = TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : '';
-    const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/player${q}`;
+    const params = new URLSearchParams();
+    if (TOKEN) params.set('token', TOKEN);
+    if (SPECTATE) params.set('spectate', '1');
+    const qs = params.toString();
+    const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/player${qs ? `?${qs}` : ''}`;
     net = new NetClient(wsUrl, handlers);
   }
   net.connect();
@@ -538,20 +599,26 @@ async function boot() {
   // ---- Desktop: click to enter (pointer lock). ----
   document.getElementById('playBtn').addEventListener('click', (e) => {
     e.stopPropagation();
-    if (input.isTouch) {
+    if (input.isTouch || !canControl()) {
       hud.setPromptVisible(false);
       return;
     }
     input.requestPointerLock();
   });
   canvas.addEventListener('click', () => {
-    if (!input.isTouch && started && !input.pointerLocked && !uiBusy() && ready) input.requestPointerLock();
+    if (!input.isTouch && canControl() && started && !input.pointerLocked && !uiBusy() && ready) input.requestPointerLock();
   });
   document.addEventListener('pointerlockchange', () => {
     if (input.isTouch) return;
     const locked = document.pointerLockElement === canvas;
     input.pointerLocked = locked; // keep in sync even when lock was requested from Play button
-    hud.setPromptVisible(started && !locked && !uiBusy());
+    hud.setPromptVisible(canControl() && started && !locked && !uiBusy());
+  });
+  document.getElementById('btnTakeover')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (myRole !== 'standby') return;
+    hud.toast('正在接管控制权…', 1400);
+    net.send({ type: 'takeover' });
   });
 
   if (input.isTouch) {
@@ -565,6 +632,10 @@ async function boot() {
     if (now - lastHintAt < 150) return;
     lastHintAt = now;
     if (!started || !lastState || uiBusy()) return;
+    if (!canControl()) {
+      hud.setHint('');
+      return;
+    }
     const parts = [];
     if (lastState.sitting) parts.push('已坐下 · 按 X 或移动键站起');
     const seat = lastState.sitting ? null : nearestSeat();
@@ -615,6 +686,10 @@ async function boot() {
     frames: () => world.frameCount,
     pocket: () => pocketMode,
     quality: () => world.qualityInfo(),
+    role: () => myRole,
+    clientId: () => myClientId,
+    controllerClientId: () => controllerClientId,
+    state: () => lastState,
   };
   startRenderLoop();
 
@@ -623,7 +698,7 @@ async function boot() {
   // host keeps receiving intents even when rendering is slow (software GL).
   setInterval(() => {
     if (pocketMode || !started || !net.handshaken || !ready) return;
-    if (!uiBusy()) {
+    if (!uiBusy() && canControl()) {
       const intent = input.sample(!!lastState?.flying);
       net.send({ type: 'input', ...intent });
       const act = input.takeActions();

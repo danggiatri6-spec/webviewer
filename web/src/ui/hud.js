@@ -35,6 +35,10 @@ export class Hud {
     this.pocketOverlay = this.$('pocketOverlay');
     this.pocketInfo = this.$('pocketInfo');
     this.pocketResume = this.$('pocketResume');
+    this.badgeSession = this.$('badgeSession');
+    this.sessionBanner = this.$('sessionBanner');
+    this.sessionBannerText = this.$('sessionBannerText');
+    this.btnTakeover = this.$('btnTakeover');
     this._toastTimer = null;
     this._lastToast = '';
     this._hint = '';
@@ -118,6 +122,34 @@ export class Hud {
 
   setReconnect(show) {
     this.reconnect.classList.toggle('hidden', !show);
+  }
+
+  // Multi-client session role ('controller' | 'standby' | 'spectate').
+  // spectator = read-only share link; standby = another device took over and
+  // this one is read-only until the user clicks 接管控制权.
+  setSessionRole(role) {
+    const r = role === 'spectate' || role === 'standby' ? role : 'controller';
+    document.body.dataset.role = r;
+    if (this.badgeSession) {
+      this.badgeSession.classList.toggle('hidden', r === 'controller');
+      this.badgeSession.classList.toggle('spectate', r === 'spectate');
+      this.badgeSession.textContent = r === 'spectate' ? '只读观战' : '待接管 · 只读';
+    }
+    if (this.sessionBanner) {
+      this.sessionBanner.classList.toggle('hidden', r === 'controller');
+      this.sessionBanner.classList.toggle('spectate', r === 'spectate');
+      if (this.sessionBannerText) {
+        this.sessionBannerText.textContent = r === 'spectate'
+          ? '只读观战模式 · 仅接收画面与聊天，不能移动 / 触碰 / 付款'
+          : '已在另一台设备接管控制权 · 本端只读';
+      }
+      if (this.btnTakeover) this.btnTakeover.classList.toggle('hidden', r !== 'standby');
+    }
+    if (r !== 'controller') {
+      this.setPromptVisible(false);
+      this.setTouchVisible(false);
+      this.setCrosshairVisible(false);
+    }
   }
 
   setPromptVisible(show) {

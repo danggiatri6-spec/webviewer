@@ -161,7 +161,9 @@ Constants: `tickRate = 30`, `eyeHeight = 1.7 m`, walk `3 m/s`, run `6 m/s`, fly 
 | `GET /api/session` | `200 {app, protocol, mode:"local", playerMode:"player", readOnly:true, scene:{id,title,formatVersion}}` |
 | `GET /api/scene` | `200` full scene: `scene`, `world` (anchor/bounds/eyeHeight/ceilingZ/hasTerrain/hasWater), `water`, `environment`, `models`, `layers`, `policy` |
 | `GET /assets/<pack path>` | `200` bytes of an asset that exists in the installed pack (exact relative-path match), `404` otherwise (path traversal can never hit the filesystem) |
-| any non-`GET`/`HEAD` request | `405` `{"error":"method_not_allowed","message":"Player mode is read-only"}` |
+| `GET /api/session/info` | `200 {ok, multiClient:true, controllerClientId, controllerConnected, clientCount, spectatorCount, clients:[{clientId, role, handshaken, spectate}]}` (token-guarded) |
+| `POST /api/session/takeover` | body `{"clientId":"c2"}` (or empty when exactly one non-spectator device is connected) → `200` session info + `takenOverBy`; `409 spectate_cannot_takeover` / `not_ready`, `404 unknown_client`, `400 client_required` / `bad_json` (token-guarded) |
+| any non-`GET`/`HEAD` request other than `/api/extensions/*`, `/ext/*`, `/api/session/takeover` | `405` `{"error":"method_not_allowed", ...}` |
 | `GET /ws/player` | WebSocket upgrade (this document) |
 | `GET /favicon.ico` | `204` |
 | any other `GET`/`HEAD` | static file from `--web-root`; `..` segments, backslash/NUL, or canonical paths outside the root → `400 {"error":"bad_path"}`; missing files → `404` |
@@ -204,3 +206,30 @@ Backwards compatible: protocol string stays `webviewer-player/1`, unknown types 
 - Non-loopback `--bind` (e.g. `0.0.0.0`) without `--token` → host generates a random 32-hex token and prints `auth token required for API/assets/ws: http://<host>:<port>/?token=<t>`.
 - `--token <t>` applies even on loopback.
 - When a token is active, `/api/*`, `/assets/*` and `/ws/player` require `X-WebViewer-Token: <t>` or `?token=<t>` (constant-time comparison); missing/wrong → `401 {"error":"unauthorized"}` (WebSocket upgrade refused). Static files (`index.html`, JS, CSS) stay public so the page can read `?token=` from its URL, store it in `sessionStorage`, and attach it to its own requests.
+
+## v1.2 additions — multi-client session, read-only spectator, cross-device takeover (#1)
+
+Same protocol string `webviewer-player/1`; single-client behavior is unchanged (the first normal client still becomes `controller`).
+
+### Roles
+
+- Every WebSocket connection gets a host-generated `clientId` (`c1`, `c2`, …) and exactly one role:
+  - `controller` — the only writer. `input`, `chat`, `touch`, `sit`, `stand`, `pay` are accepted only from this connection.
+  - `standby` — a second normal browser tab / device connected while a controller exists. Receive-only; may ask to take over (`takeover` message or `POST /api/session/takeover`).
+  - `spectate` — read-only observer (`GET /ws/player?spectate=1`, or `hello {role:"spectate"}`). Receives `hello_ok`, `state`, `chat`, `chat_log`, `touch_result`, `wallet`, … but every mutating message and `takeover` is rejected with `error.code = "spectator_read_only"`. Never auto-promoted.
+- First non-spectator `hello` while no controller is connected → `controller`. If the controller disconnects, no silent promotion happens: held input is cleared, the remaining standbys receive a `session` event `{reason:"controller_offline"}`, and the next new normal client to say `hello` becomes `controller`.
+- Standby writes are rejected with `error.code = "not_controller"` (message explains takeover). `ping` is always allowed.
+- `hello_ok.session` additionally carries: `multiClient:true`, `role`, `clientId`, `spectate:bool`, `controllerClientId` (`""` when none), `controllerConnected:bool`.
+
+### Host → Client `session` events
+
+`{type:"session", event:"takeover"|"controller_offline", role, clientId, controllerClientId, controllerConnected, reason, message}` is sent to every handshaken client on role changes (each recipient gets its own `role` / `message`). On takeover the old controller becomes `standby` and receives `message:"已切换到另一台设备 · 本端只读，可点击「接管控制权」切回"`; the new controller gets `role:"controller"`, `message:"已接管控制权"`. Spectators get `role:"spectate"` and a read-only notice.
+
+### Client → Host `takeover` (requires handshake)
+
+- `{"type":"takeover"}` from a `standby` (or the current `controller`, idempotent) promotes that connection to `controller`, demotes the previous controller to `standby`, clears held movement input, and broadcasts `session` events. From `spectate` → `error{code:"spectator_read_only"}`.
+
+### Front-end usage
+
+- Normal URL: first tab is controller. Second tab/device opens the same URL → read-only badge `待接管 · 只读` + top banner + `接管控制权` button; clicking it sends `takeover`. The old device immediately shows the standby banner; pointer lock/input is released and its keyboard/mouse no longer sends `input`.
+- Share/observe link: append `?spectate=1` (with `?token=` when the host requires one). The page connects to `/ws/player?…&spectate=1`, shows badge `只读观战` + banner `只读观战模式 · 仅接收画面与聊天，不能移动 / 触碰 / 付款`, hides play prompt / touch dock / crosshair / Pocket button, but still renders live 3D and follows the authoritative avatar state + chat.

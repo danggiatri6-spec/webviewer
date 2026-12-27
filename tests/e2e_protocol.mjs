@@ -470,5 +470,199 @@ try {
   check('token test exception', false, String(e && e.stack || e));
 }
 
+
+// ---------------- Multi-client session: spectator + cross-device takeover (#1) ----------------
+try {
+  const port3 = await freePort();
+  const child3 = spawn(hostBin, [
+    '--pack', path.join(root, 'demo', 'coastal-demo.inrealm'),
+    '--web-root', path.join(root, 'web'),
+    '--library', path.join(root, 'build', 'e2e-library'),
+    '--port', String(port3),
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let log3 = '';
+  child3.stdout.on('data', (d) => { log3 += d.toString(); });
+  child3.stderr.on('data', (d) => { log3 += d.toString(); });
+  const up = await new Promise((resolve) => {
+    const t = setTimeout(() => resolve(false), 5000);
+    child3.stdout.on('data', () => { if (log3.includes('listening on')) { clearTimeout(t); resolve(true); } });
+  });
+  check('session host listening', up);
+  const base3 = `http://127.0.0.1:${port3}`;
+
+  async function connectClient(suffix = '', helloExtra = {}) {
+    const ws = new WebSocket(`ws://127.0.0.1:${port3}/ws/player${suffix}`);
+    const msgs = [];
+    ws.addEventListener('message', (ev) => { try { msgs.push(JSON.parse(ev.data)); } catch { /* ignore */ } });
+    await new Promise((res, rej) => {
+      ws.addEventListener('open', res);
+      ws.addEventListener('error', () => rej(new Error('ws error')));
+      setTimeout(() => rej(new Error('ws open timeout')), 3000);
+    });
+    const send = (obj) => ws.send(JSON.stringify(obj));
+    const waitFor = async (pred, timeoutMs = 1500) => {
+      const start = Date.now();
+      while (Date.now() - start < timeoutMs) {
+        const found = msgs.find(pred);
+        if (found) return found;
+        await sleep(20);
+      }
+      return null;
+    };
+    send({ type: 'hello', protocol: 'webviewer-player/1', ...helloExtra });
+    const hello = await waitFor((m) => m.type === 'hello_ok');
+    await waitFor((m) => m.type === 'state');
+    return { ws, msgs, send, waitFor, hello };
+  }
+  const postTakeover = (body) => fetch(`${base3}/api/session/takeover`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? '' : JSON.stringify(body),
+  });
+  const lastState = (c) => c.msgs.filter((m) => m.type === 'state').slice(-1)[0];
+
+  // A: first device becomes controller (single-client flow preserved).
+  const A = await connectClient();
+  check('A hello → controller role', !!A.hello && A.hello.session.role === 'controller' &&
+    A.hello.session.multiClient === true && typeof A.hello.session.clientId === 'string' &&
+    A.hello.session.clientId.length > 0 && A.hello.session.controllerClientId === A.hello.session.clientId,
+    JSON.stringify(A.hello?.session));
+  const aId = A.hello.session.clientId;
+
+  // B: second device connecting normally becomes standby (read-only until takeover).
+  const B = await connectClient();
+  check('B hello → standby role, controller is A', !!B.hello && B.hello.session.role === 'standby' &&
+    B.hello.session.controllerClientId === aId, JSON.stringify(B.hello?.session));
+  B.msgs.length = 0;
+  B.send({ type: 'input', move: [1, 0] });
+  B.send({ type: 'chat', text: 'from standby' });
+  B.send({ type: 'sit' });
+  await sleep(250);
+  const bRejected = B.msgs.filter((m) => m.type === 'error' && m.code === 'not_controller');
+  check('standby input/chat/sit rejected with not_controller', bRejected.length >= 3);
+
+  // Controller A still moves the authoritative world; B sees the same state.
+  const aBefore = lastState(A).pos[0];
+  A.send({ type: 'input', move: [1, 0], look: [0, 0] });
+  await sleep(350);
+  A.send({ type: 'input', move: [0, 0], look: [0, 0] });
+  await sleep(80);
+  const aState = lastState(A);
+  const bState = lastState(B);
+  check('controller A input moves avatar and standby B receives state',
+    Math.abs(aState.pos[0] - aBefore) > 0.05 && Math.abs(bState.pos[0] - aState.pos[0]) < 0.05,
+    `before=${aBefore.toFixed(2)} after=${aState.pos[0].toFixed(2)} b=${bState.pos[0].toFixed(2)}`);
+
+  // C: ?spectate=1 share link, permanently read-only.
+  const C = await connectClient('?spectate=1');
+  check('C ?spectate=1 hello → spectate role', !!C.hello && C.hello.session.role === 'spectate' &&
+    C.hello.session.spectate === true, JSON.stringify(C.hello?.session));
+  const cId = C.hello.session.clientId;
+  C.msgs.length = 0;
+  C.send({ type: 'input', move: [1, 0] });
+  C.send({ type: 'chat', text: 'spectator says hi' });
+  C.send({ type: 'touch', entity: 'lighthouse_door' });
+  C.send({ type: 'sit' });
+  C.send({ type: 'stand' });
+  C.send({ type: 'pay', entity: 'tip_jar', amount: 5 });
+  C.send({ type: 'takeover' });
+  await sleep(300);
+  const cRejected = C.msgs.filter((m) => m.type === 'error' && m.code === 'spectator_read_only');
+  check('spectator input/chat/touch/sit/stand/pay/takeover rejected (spectator_read_only)', cRejected.length >= 7,
+    `rejected=${cRejected.length}`);
+  const cSawState = C.msgs.some((m) => m.type === 'state');
+  check('spectator still receives state broadcasts', cSawState);
+
+  // HTTP: read-only spectator connection can never be promoted by takeover.
+  let r = await postTakeover({ clientId: cId });
+  check('POST takeover for spectator → 409 spectate_cannot_takeover', r.status === 409 &&
+    (await r.json()).error === 'spectate_cannot_takeover');
+
+  // HTTP session info lists all clients and the controller.
+  let info = await fetch(`${base3}/api/session/info`).then((x) => x.json());
+  check('GET /api/session/info reports controller + clients + spectatorCount',
+    info.controllerConnected === true && info.controllerClientId === aId && info.clientCount === 3 &&
+    info.spectatorCount === 1 && info.clients.some((c) => c.clientId === cId && c.role === 'spectate') &&
+    info.clients.some((c) => c.clientId === B.hello.session.clientId && c.role === 'standby'), JSON.stringify(info));
+
+  // WS takeover: B takes control, A is demoted with a clear message.
+  const bId = B.hello.session.clientId;
+  A.msgs.length = 0;
+  B.msgs.length = 0;
+  B.send({ type: 'takeover' });
+  const bPromoted = await B.waitFor((m) => m.type === 'session' && m.role === 'controller');
+  const aDemoted = await A.waitFor((m) => m.type === 'session' && m.role === 'standby');
+  check('WS takeover promotes B to controller', !!bPromoted && bPromoted.controllerClientId === bId &&
+    bPromoted.event === 'takeover' && !!bPromoted.message);
+  check('old controller A is demoted to standby with switch notice', !!aDemoted &&
+    aDemoted.controllerClientId === bId && /另一台设备/.test(aDemoted.message || ''), JSON.stringify(aDemoted));
+  A.msgs.length = 0;
+  A.send({ type: 'input', move: [1, 0] });
+  const aNowRejected = await A.waitFor((m) => m.type === 'error' && m.code === 'not_controller');
+  check('demoted A input rejected (not_controller)', !!aNowRejected);
+  await B.waitFor((m) => m.type === 'state');
+  const bPosBefore = lastState(B).pos[0];
+  B.send({ type: 'input', move: [1, 0], look: [0, 0] });
+  await sleep(350);
+  B.send({ type: 'input', move: [0, 0], look: [0, 0] });
+  await sleep(80);
+  check('new controller B moves the avatar', Math.abs(lastState(B).pos[0] - bPosBefore) > 0.05,
+    `before=${bPosBefore.toFixed(2)} after=${lastState(B).pos[0].toFixed(2)}`);
+
+  // HTTP takeover back to A (the future QR/扫码接管 path).
+  A.msgs.length = 0;
+  B.msgs.length = 0;
+  r = await postTakeover({ clientId: aId });
+  const takeoverBody = await r.json();
+  check('POST /api/session/takeover {clientId:A} → 200', r.status === 200 && takeoverBody.ok === true &&
+    takeoverBody.takenOverBy === aId && takeoverBody.controllerClientId === aId, JSON.stringify(takeoverBody));
+  const aBack = await A.waitFor((m) => m.type === 'session' && m.role === 'controller');
+  const bDemoted = await B.waitFor((m) => m.type === 'session' && m.role === 'standby');
+  check('HTTP takeover switches roles (A controller, B standby)', !!aBack && !!bDemoted &&
+    bDemoted.controllerClientId === aId);
+  info = await fetch(`${base3}/api/session/info`).then((x) => x.json());
+  check('session info reflects new controller A', info.controllerClientId === aId);
+  r = await postTakeover({});
+  check('POST takeover without clientId with several players → 400 client_required', r.status === 400 &&
+    (await r.json()).error === 'client_required');
+  r = await postTakeover({ clientId: 'no-such-client' });
+  check('POST takeover unknown client → 404 unknown_client', r.status === 404 &&
+    (await r.json()).error === 'unknown_client');
+
+  // Controller disconnect: held input stops, standby is notified, no auto-promotion.
+  B.msgs.length = 0;
+  A.ws.close();
+  await sleep(300);
+  const bOffline = await B.waitFor((m) => m.type === 'session' && m.reason === 'controller_offline');
+  check('controller disconnect notifies standby (controller_offline)', !!bOffline && bOffline.role === 'standby' &&
+    bOffline.controllerConnected === false && bOffline.controllerClientId === '', JSON.stringify(bOffline));
+  info = await fetch(`${base3}/api/session/info`).then((x) => x.json());
+  check('session info: controller disconnected, standby not auto-promoted',
+    info.controllerConnected === false && info.controllerClientId === '' &&
+    info.clients.some((c) => c.clientId === bId && c.role === 'standby'), JSON.stringify(info));
+
+  // A fresh normal client becomes controller automatically when none is connected.
+  const D = await connectClient();
+  check('first client after controller left auto-becomes controller', !!D.hello &&
+    D.hello.session.role === 'controller', JSON.stringify(D.hello?.session));
+  info = await fetch(`${base3}/api/session/info`).then((x) => x.json());
+  check('session info reflects auto-promoted D', info.controllerClientId === D.hello.session.clientId &&
+    info.controllerConnected === true);
+
+  // Spectator link stays read-only even while it is the only "new" observer.
+  const E = await connectClient('?spectate=1');
+  check('spectator joining while controller online stays spectate', !!E.hello &&
+    E.hello.session.role === 'spectate' && E.hello.session.controllerClientId === D.hello.session.clientId);
+
+  for (const c of [B, C, D, E]) { try { c.ws.close(); } catch { /* ignore */ } }
+  await sleep(120);
+  info = await fetch(`${base3}/api/session/info`).then((x) => x.json());
+  check('after all clients disconnect: controller offline, 0 clients', info.controllerConnected === false &&
+    info.clientCount === 0, JSON.stringify(info));
+  child3.kill('SIGTERM');
+  await sleep(150);
+} catch (e) {
+  check('multi-client session test exception', false, String(e && e.stack || e));
+}
+
 console.log(failures.length ? `RESULT: FAIL (${failures.join(', ')})` : 'RESULT: PASS');
 process.exit(failures.length ? 1 : 0);

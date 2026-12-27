@@ -301,6 +301,126 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
     check("[host] HUD remains visible after closing panel", await page.is_visible("#hud"))
 
 
+async def exercise_multiclient(browser, host_url: str, shot_dir: Path, check) -> None:
+    """#1 multi-client session: second device is standby → 一键接管; ?spectate=1 is read-only."""
+    page_a = await browser.new_page(viewport={"width": 1280, "height": 760})
+    errs_a: list[str] = []
+    page_a.on("pageerror", lambda e: errs_a.append(str(e)))
+    await page_a.goto(host_url, wait_until="load")
+    await page_a.wait_for_selector("#hud:not(.hidden)", timeout=40000)
+    await page_a.wait_for_function("window.__wvDebug.role() === 'controller'", timeout=10000)
+    await page_a.wait_for_timeout(600)
+    check("[multi] first device is controller and keeps the normal HUD",
+          (await page_a.evaluate("window.__wvDebug.role()")) == "controller" and
+          await page_a.is_hidden("#sessionBanner") and await page_a.is_hidden("#badgeSession"))
+
+    # Second device connecting to the same host becomes standby (read-only).
+    page_b = await browser.new_page(viewport={"width": 1280, "height": 760})
+    errs_b: list[str] = []
+    page_b.on("pageerror", lambda e: errs_b.append(str(e)))
+    await page_b.goto(host_url, wait_until="load")
+    await page_b.wait_for_selector("#hud:not(.hidden)", timeout=40000)
+    await page_b.wait_for_selector("#sessionBanner:not(.hidden)", timeout=10000)
+    await page_b.wait_for_function("window.__wvDebug.role() === 'standby'", timeout=10000)
+    b_text = (await page_b.text_content("#sessionBanner")).strip()
+    b_badge = (await page_b.text_content("#badgeSession")).strip()
+    check("[multi] second device joins as standby with switch notice + 接管 button",
+          await page_b.evaluate("window.__wvDebug.role()") == "standby" and "另一台设备" in b_text and
+          await page_b.is_visible("#btnTakeover") and "待接管" in b_badge, f"{b_badge} | {b_text}")
+    check("[multi] standby device hides play prompt and touch controls",
+          await page_b.is_hidden("#prompt") and await page_b.is_hidden("#touchUi") and
+          await page_b.is_hidden("#crosshair"))
+    # Standby cannot move the shared avatar.
+    pos_a0 = await page_a.evaluate("window.__wvDebug.state().pos")
+    await page_b.keyboard.down("w")
+    await page_b.wait_for_timeout(500)
+    await page_b.keyboard.up("w")
+    await page_b.wait_for_timeout(200)
+    pos_after_standby = await page_a.evaluate("window.__wvDebug.state().pos")
+    moved = max(abs(pos_after_standby[i] - pos_a0[i]) for i in range(2))
+    check("[multi] standby keyboard input does not move the shared avatar", moved < 0.05, f"dx={moved:.3f}")
+    await page_b.screenshot(path=str(shot_dir / "player-host-standby.png"))
+
+    # 一键接管: second device takes control, first device is demoted with notice.
+    await page_b.click("#btnTakeover")
+    await page_b.wait_for_function("window.__wvDebug.role() === 'controller'", timeout=6000)
+    await page_a.wait_for_selector("#sessionBanner:not(.hidden)", timeout=6000)
+    await page_a.wait_for_function("window.__wvDebug.role() === 'standby'", timeout=6000)
+    a_text = (await page_a.text_content("#sessionBanner")).strip()
+    check("[multi] takeover promotes second device; old device shows standby banner",
+          await page_b.is_hidden("#sessionBanner") and await page_a.is_visible("#btnTakeover") and
+          "另一台设备" in a_text and (await page_a.text_content("#badgeSession")).strip() == "待接管 · 只读",
+          a_text)
+    await page_a.screenshot(path=str(shot_dir / "player-host-takeover-old.png"))
+
+    # New controller can walk; old controller can no longer move the avatar.
+    if await page_b.is_visible("#playBtn"):
+        await page_b.click("#playBtn")
+    await page_b.wait_for_timeout(250)
+    pos_before_walk = await page_b.evaluate("window.__wvDebug.state().pos")
+    await page_b.keyboard.down("w")
+    await page_b.wait_for_timeout(900)
+    await page_b.keyboard.up("w")
+    await page_b.wait_for_timeout(300)
+    pos_after_walk = await page_b.evaluate("window.__wvDebug.state().pos")
+    moved_b = max(abs(pos_after_walk[i] - pos_before_walk[i]) for i in range(2))
+    check("[multi] new controller walks after takeover", moved_b > 0.2,
+          f"moved={moved_b:.2f}")
+    pos_a_old = await page_a.evaluate("window.__wvDebug.state().pos")
+    await page_a.keyboard.down("w")
+    await page_a.wait_for_timeout(600)
+    await page_a.keyboard.up("w")
+    await page_a.wait_for_timeout(250)
+    pos_a_old2 = await page_a.evaluate("window.__wvDebug.state().pos")
+    moved_old = max(abs(pos_a_old2[i] - pos_a_old[i]) for i in range(2))
+    check("[multi] demoted old controller input no longer moves the avatar", moved_old < 0.05,
+          f"dx={moved_old:.3f}")
+
+    # Spectator link ?spectate=1: read-only observer receiving live state.
+    page_c = await browser.new_page(viewport={"width": 1280, "height": 760})
+    errs_c: list[str] = []
+    page_c.on("pageerror", lambda e: errs_c.append(str(e)))
+    await page_c.goto(host_url + "?spectate=1", wait_until="load")
+    await page_c.wait_for_selector("#hud:not(.hidden)", timeout=40000)
+    await page_c.wait_for_selector("#sessionBanner:not(.hidden)", timeout=10000)
+    await page_c.wait_for_function("window.__wvDebug.role() === 'spectate'", timeout=10000)
+    c_text = (await page_c.text_content("#sessionBanner")).strip()
+    check("[multi] ?spectate=1 opens as read-only spectator (banner + badge)",
+          await page_c.evaluate("window.__wvDebug.role()") == "spectate" and "只读观战" in c_text and
+          (await page_c.text_content("#badgeSession")).strip() == "只读观战", c_text)
+    check("[multi] spectator sees no play prompt, takeover button, touch UI or crosshair",
+          await page_c.is_hidden("#prompt") and await page_c.is_hidden("#btnTakeover") and
+          await page_c.is_hidden("#touchUi") and await page_c.is_hidden("#crosshair"))
+    # Spectator rendering stays live and follows the controller's authoritative state.
+    frames_c0 = await page_c.evaluate("window.__wvDebug.frames()")
+    await page_b.keyboard.down("s")
+    await page_b.wait_for_timeout(700)
+    await page_b.keyboard.up("s")
+    await page_b.wait_for_timeout(350)
+    frames_c1 = await page_c.evaluate("window.__wvDebug.frames()")
+    st_b = await page_b.evaluate("window.__wvDebug.state().pos")
+    st_c = await page_c.evaluate("window.__wvDebug.state().pos")
+    drift = max(abs(st_b[i] - st_c[i]) for i in range(2))
+    check("[multi] spectator renders live frames and mirrors controller position",
+          frames_c1 > frames_c0 and drift < 0.05, f"frames {frames_c0}->{frames_c1} drift={drift:.3f}")
+    # Spectator keyboard input cannot move the avatar.
+    pos_b_before = await page_b.evaluate("window.__wvDebug.state().pos")
+    await page_c.keyboard.down("w")
+    await page_c.wait_for_timeout(500)
+    await page_c.keyboard.up("w")
+    await page_c.wait_for_timeout(200)
+    pos_b_after = await page_b.evaluate("window.__wvDebug.state().pos")
+    moved_c = max(abs(pos_b_after[i] - pos_b_before[i]) for i in range(2))
+    check("[multi] spectator keyboard input does not move the avatar", moved_c < 0.05, f"dx={moved_c:.3f}")
+    await page_c.screenshot(path=str(shot_dir / "player-host-spectate.png"))
+    check("[multi] no page errors in session pages", not (errs_a + errs_b + errs_c),
+          "; ".join((errs_a + errs_b + errs_c)[:3]))
+
+    for pg in (page_c, page_b, page_a):
+        await pg.close()
+    await asyncio.sleep(0.25)
+
+
 async def run(args) -> int:
     build_dir = (ROOT / args.build_dir).resolve()
     host_bin = build_dir / "native" / "webviewer-host"
@@ -373,6 +493,9 @@ async def run(args) -> int:
                            if "favicon" not in e and "404" not in e and "Failed to load resource" not in e]
                 check(f"[{mode}] no browser console errors", not serious, "; ".join(serious[:3]))
                 await page.close()
+
+            if "host" in modes:
+                await exercise_multiclient(browser, urls["host"], shot_dir, check)
 
             # Mobile layout smoke (touch buttons incl. five-feature controls).
             mobile_mode = modes[-1]

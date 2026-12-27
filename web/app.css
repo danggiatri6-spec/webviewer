@@ -339,3 +339,26 @@ body.pocket-mode #touchUi, body.pocket-mode #hint, body.pocket-mode #prompt, bod
 @media (max-width: 720px) {
   .ext-panel { right: 8px; top: 8px; width: calc(100vw - 16px); max-height: calc(100% - 16px); }
 }
+
+/* ---- Multi-client session: spectator / standby-after-takeover ---- */
+.badge-session { color: #1a1206; background: #f6ad55; }
+.badge-session.spectate { background: #90cdf4; }
+.session-banner {
+  position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 35;
+  display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 24px);
+  padding: 9px 16px; border-radius: 999px; font-size: 12.5px; line-height: 1.4;
+  background: rgba(26, 18, 6, 0.9); color: #ffe3bf; border: 1px solid rgba(246, 173, 85, 0.55);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); backdrop-filter: blur(6px);
+}
+.session-banner.spectate { background: rgba(10, 24, 36, 0.9); color: #cfe8ff; border-color: rgba(99, 179, 237, 0.55); }
+.session-banner button {
+  flex: none; padding: 6px 14px; border-radius: 999px; border: none; cursor: pointer;
+  font-weight: 700; font-size: 12px; font-family: inherit; color: #1a1206;
+  background: linear-gradient(135deg, #f6ad55, #fbd38d);
+}
+.session-banner button:hover { filter: brightness(1.08); }
+body[data-role="spectate"] #touchUi, body[data-role="standby"] #touchUi,
+body[data-role="spectate"] #hint, body[data-role="standby"] #hint,
+body[data-role="spectate"] #prompt, body[data-role="standby"] #prompt,
+body[data-role="spectate"] #crosshair, body[data-role="standby"] #crosshair { display: none !important; }
+body[data-role="spectate"] .hud-pocket-btn, body[data-role="standby"] .hud-pocket-btn { display: none; }

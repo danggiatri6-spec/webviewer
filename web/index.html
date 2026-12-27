@@ -23,6 +23,7 @@
       <span id="badgePlayer" class="badge badge-player">PLAYER MODE · 只读</span>
       <span id="badgeNet" class="badge badge-net">连接中…</span>
       <span id="badgeHost" class="badge badge-host">C++ Host</span>
+      <span id="badgeSession" class="badge badge-session hidden">只读观战</span>
     </div>
     <div id="sceneTitle" class="scene-title">—</div>
     <div id="sceneSub" class="scene-sub">—</div>
@@ -39,6 +40,12 @@
     <button id="btnPocket" class="hud-ext-btn hud-pocket-btn" type="button" title="挂机模式（H）：停止 3D 渲染，保持聊天/连接">
       <span class="hud-ext-icon">💤</span> <span id="pocketLabel">挂机模式</span> <span id="pocketState" class="ext-count">GPU 0</span>
     </button>
+  </div>
+
+  <!-- Session role banner: read-only spectator link / standby after another device took over -->
+  <div id="sessionBanner" class="session-banner hidden" role="status" aria-live="polite">
+    <span id="sessionBannerText">只读观战模式</span>
+    <button id="btnTakeover" class="hidden" type="button">接管控制权</button>
   </div>
 
   <!-- Crosshair (desktop) -->

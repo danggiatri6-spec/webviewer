@@ -446,17 +446,22 @@ int Host::run()
             }
         }
 
-        // Drop closed clients.
-        bool any_handshaken = false;
+        // Drop closed clients. If the controller vanished, held input stops and
+        // any standby device is told it can take over (no silent auto-promotion).
+        bool controller_dropped = false;
         for (size_t i = 0; i < clients_.size();) {
             if (clients_[i].fd < 0) {
+                if (clients_[i].handshaken && clients_[i].role == "controller") controller_dropped = true;
                 clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(i));
             } else {
                 ++i;
             }
         }
-        for (const auto& c : clients_) any_handshaken = any_handshaken || c.handshaken;
-        if (!any_handshaken) world_.clearInput();
+        if (controller_dropped) {
+            world_.clearInput();
+            broadcastSession("controller_offline", "", "主控端已离线 · 可接管控制权");
+        }
+        if (!hasController()) world_.clearInput();
 
         now = Clock::now();
         if (now >= next_tick) {
@@ -524,8 +529,14 @@ void Host::handleAcceptedConnection(int fd)
         setNonBlocking(fd);
         WsClient client;
         client.fd = fd;
+        client.client_id = "c" + std::to_string(++next_client_seq_);
+        client.spectate_requested = queryParam(req.query, "spectate") == "1";
+        client.role = client.spectate_requested ? "spectate" : "standby";
+        if (options_.verbose) {
+            std::fprintf(stderr, "[host] websocket client connected (fd=%d id=%s spectate=%d)\n", fd,
+                         client.client_id.c_str(), client.spectate_requested ? 1 : 0);
+        }
         clients_.push_back(std::move(client));
-        if (options_.verbose) std::fprintf(stderr, "[host] websocket client connected (fd=%d)\n", fd);
         return;
     }
 
@@ -627,9 +638,12 @@ Host::HttpResponse Host::routeHttp(const HttpRequest& req)
     // sandbox purchase). Everything else (/api/*, /assets/*) stays read-only.
     const bool isExtensionsPath = req.path == "/api/extensions" || startsWith(req.path, "/api/extensions/");
     const bool isExtProxyPath = startsWith(req.path, "/ext/");
+    // POST /api/session/takeover is the only core POST: it switches which
+    // already-connected device owns the controller role (still token-guarded).
+    const bool isTakeoverPath = req.path == "/api/session/takeover";
     if (req.method != "GET" && req.method != "HEAD" &&
-        !(req.method == "POST" && (isExtensionsPath || isExtProxyPath))) {
-        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only (only /api/extensions/* and /ext/* accept POST)\"}");
+        !(req.method == "POST" && (isExtensionsPath || isExtProxyPath || isTakeoverPath))) {
+        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only (only /api/extensions/*, /ext/* and /api/session/takeover accept POST)\"}");
     }
     if (startsWith(req.path, "/api/") || startsWith(req.path, "/assets/") || startsWith(req.path, "/ext/")) {
         const auto th = req.headers.find("x-webviewer-token");
@@ -646,6 +660,12 @@ Host::HttpResponse Host::routeHttp(const HttpRequest& req)
     if (req.path == "/api/health") {
         return jsonResponse(200, "{\"ok\":true,\"app\":\"webviewer\"}");
     }
+    if (req.path == "/api/session/info") {
+        return jsonResponse(200, buildSessionInfo().dump());
+    }
+    if (req.path == "/api/session/takeover") {
+        return handleSessionTakeover(req);
+    }
     if (req.path == "/api/session") {
         json::Value out = json::Value::objectValue();
         out["app"] = json::Value::stringValue("webviewer");
@@ -656,7 +676,7 @@ Host::HttpResponse Host::routeHttp(const HttpRequest& req)
         out["player"] = json::Value::objectValue();
         out["player"]["name"] = json::Value::stringValue(interactions_.playerName());
         json::Value features = json::Value::arrayValue();
-        for (const char* f : {"walk", "chat", "touch", "sit", "pay"}) features.push(json::Value::stringValue(f));
+        for (const char* f : {"walk", "chat", "touch", "sit", "pay", "spectate", "takeover"}) features.push(json::Value::stringValue(f));
         out["features"] = std::move(features);
         json::Value scene = json::Value::objectValue();
         scene["id"] = json::Value::stringValue(scene_.sceneId());
@@ -934,7 +954,7 @@ json::Value Host::buildError(const std::string& code, const std::string& message
     return v;
 }
 
-json::Value Host::buildHelloOk() const
+json::Value Host::buildHelloOk(const WsClient& client) const
 {
     using json::Value;
     const PlayerState st = world_.state();
@@ -948,6 +968,13 @@ json::Value Host::buildHelloOk() const
         session["mode"] = Value::stringValue("local");
         session["playerMode"] = Value::stringValue("player");
         session["readOnly"] = Value::booleanValue(true);
+        session["multiClient"] = Value::booleanValue(true);
+        session["role"] = Value::stringValue(client.role);
+        session["clientId"] = Value::stringValue(client.client_id);
+        session["spectate"] = Value::booleanValue(client.role == "spectate");
+        const WsClient* ctrl = findController();
+        session["controllerClientId"] = Value::stringValue(ctrl ? ctrl->client_id : std::string());
+        session["controllerConnected"] = Value::booleanValue(ctrl != nullptr);
         out["session"] = std::move(session);
     }
     {
@@ -1010,6 +1037,165 @@ json::Value Host::buildHelloOk() const
     }
     out["layers"] = std::move(layers);
     return out;
+}
+
+Host::WsClient* Host::findClient(const std::string& client_id)
+{
+    for (auto& c : clients_) {
+        if (c.client_id == client_id) return &c;
+    }
+    return nullptr;
+}
+
+const Host::WsClient* Host::findController() const
+{
+    for (const auto& c : clients_) {
+        if (c.fd >= 0 && c.handshaken && c.role == "controller") return &c;
+    }
+    return nullptr;
+}
+
+bool Host::hasController() const
+{
+    return findController() != nullptr;
+}
+
+void Host::assignRoleOnHello(WsClient& client, bool request_spectate)
+{
+    if (request_spectate) {
+        client.role = "spectate";
+    } else if (!hasController()) {
+        // First (or first after the previous controller left) active player
+        // device becomes the controller, preserving the single-client flow.
+        client.role = "controller";
+    } else {
+        client.role = "standby";
+    }
+}
+
+bool Host::performTakeover(WsClient& client)
+{
+    if (client.role == "spectate") return false;
+    if (client.role == "controller") {
+        // Idempotent: just re-announce the current role to the requester.
+        using json::Value;
+        Value ev = Value::objectValue();
+        ev["type"] = Value::stringValue("session");
+        ev["event"] = Value::stringValue("takeover");
+        ev["role"] = Value::stringValue("controller");
+        ev["clientId"] = Value::stringValue(client.client_id);
+        ev["controllerClientId"] = Value::stringValue(client.client_id);
+        ev["controllerConnected"] = Value::booleanValue(true);
+        ev["reason"] = Value::stringValue("takeover");
+        ev["message"] = Value::stringValue("已接管控制权");
+        sendJson(client, ev);
+        return true;
+    }
+    bool demoted = false;
+    for (auto& c : clients_) {
+        if (&c == &client) continue;
+        if (c.handshaken && c.role == "controller") {
+            c.role = "standby";
+            demoted = true;
+        }
+    }
+    client.role = "controller";
+    // Drop any held movement from the previous device so it cannot keep
+    // drifting the avatar while the new device is still acquiring input.
+    world_.clearInput();
+    broadcastSession("takeover", "已接管控制权",
+                     demoted ? "已切换到另一台设备 · 本端只读，可点击「接管控制权」切回"
+                             : "另一台设备已接管控制权 · 本端只读，可点击「接管控制权」切回");
+    return true;
+}
+
+void Host::broadcastSession(const std::string& reason, const std::string& message_for_controller,
+                            const std::string& message_for_others)
+{
+    using json::Value;
+    const WsClient* ctrl = findController();
+    const std::string ctrl_id = ctrl ? ctrl->client_id : std::string();
+    for (auto& c : clients_) {
+        if (c.fd < 0 || !c.handshaken) continue;
+        Value ev = Value::objectValue();
+        ev["type"] = Value::stringValue("session");
+        ev["event"] = Value::stringValue(reason);
+        ev["role"] = Value::stringValue(c.role);
+        ev["clientId"] = Value::stringValue(c.client_id);
+        ev["controllerClientId"] = Value::stringValue(ctrl_id);
+        ev["controllerConnected"] = Value::booleanValue(ctrl != nullptr);
+        ev["reason"] = Value::stringValue(reason);
+        ev["message"] = Value::stringValue(c.role == "controller" ? message_for_controller : message_for_others);
+        sendJson(c, ev);
+    }
+}
+
+json::Value Host::buildSessionInfo() const
+{
+    using json::Value;
+    const WsClient* ctrl = findController();
+    Value out = Value::objectValue();
+    out["ok"] = Value::booleanValue(true);
+    out["multiClient"] = Value::booleanValue(true);
+    out["controllerClientId"] = Value::stringValue(ctrl ? ctrl->client_id : std::string());
+    out["controllerConnected"] = Value::booleanValue(ctrl != nullptr);
+    Value arr = Value::arrayValue();
+    int spectators = 0;
+    for (const auto& c : clients_) {
+        if (c.role == "spectate") ++spectators;
+        Value cv = Value::objectValue();
+        cv["clientId"] = Value::stringValue(c.client_id);
+        cv["role"] = Value::stringValue(c.role);
+        cv["handshaken"] = Value::booleanValue(c.handshaken);
+        cv["spectate"] = Value::booleanValue(c.role == "spectate");
+        arr.push(std::move(cv));
+    }
+    out["clientCount"] = Value::numberValue(static_cast<double>(clients_.size()));
+    out["spectatorCount"] = Value::numberValue(spectators);
+    out["clients"] = std::move(arr);
+    return out;
+}
+
+Host::HttpResponse Host::handleSessionTakeover(const HttpRequest& req)
+{
+    if (req.method != "POST") {
+        return jsonResponse(405, "{\"error\":\"method_not_allowed\"}");
+    }
+    std::string target_id;
+    if (!req.body.empty()) {
+        json::Value body;
+        std::string err;
+        if (!json::parse(req.body, body, err) || !body.isObject()) {
+            return jsonResponse(400, "{\"error\":\"bad_json\",\"message\":\"body must be a JSON object\"}");
+        }
+        if (const json::Value* v = body.find("clientId"); v && v->isString()) target_id = v->string;
+    }
+    if (target_id.empty()) {
+        // Convenience: with exactly one connected non-spectator device, target it.
+        std::vector<WsClient*> candidates;
+        for (auto& c : clients_) {
+            if (c.fd >= 0 && c.handshaken && c.role != "spectate") candidates.push_back(&c);
+        }
+        if (candidates.size() == 1) {
+            target_id = candidates[0]->client_id;
+        } else {
+            return jsonResponse(400, "{\"error\":\"client_required\",\"message\":\"body {\\\"clientId\\\": ...} is required when several players are connected\"}");
+        }
+    }
+    WsClient* client = findClient(target_id);
+    if (!client || client->fd < 0) {
+        return jsonResponse(404, "{\"error\":\"unknown_client\",\"message\":\"no connected client with that clientId\"}");
+    }
+    if (!client->handshaken) {
+        return jsonResponse(409, "{\"error\":\"not_ready\",\"message\":\"client has not completed hello yet\"}");
+    }
+    if (client->role == "spectate") {
+        return jsonResponse(409, "{\"error\":\"spectate_cannot_takeover\",\"message\":\"只读观战连接不能接管控制权\"}");
+    }
+    performTakeover(*client);
+    json::Value out = buildSessionInfo();
+    out["takenOverBy"] = json::Value::stringValue(target_id);
+    return jsonResponse(200, out.dump());
 }
 
 json::Value Host::buildState() const
@@ -1189,8 +1375,18 @@ void Host::handleClientMessage(WsClient& client, const std::string& text)
             sendJson(client, buildError("bad_protocol", std::string("expected protocol ") + kProtocol));
             return;
         }
-        client.handshaken = true;
-        sendJson(client, buildHelloOk());
+        bool request_spectate = client.spectate_requested;
+        if (const json::Value* rv = msg.find("role"); rv && rv->isString() && rv->string == "spectate") {
+            request_spectate = true;
+        }
+        if (client.handshaken) {
+            // Re-hello on the same socket keeps its identity but re-syncs state.
+            sendJson(client, buildHelloOk(client));
+        } else {
+            assignRoleOnHello(client, request_spectate);
+            client.handshaken = true;
+            sendJson(client, buildHelloOk(client));
+        }
         sendJson(client, buildState());
         {
             using json::Value;
@@ -1222,6 +1418,28 @@ void Host::handleClientMessage(WsClient& client, const std::string& text)
     }
     if (!client.handshaken) {
         sendJson(client, buildError("handshake_required", "send hello before other messages"));
+        return;
+    }
+    if (type == "takeover") {
+        if (client.role == "spectate") {
+            sendJson(client, buildError("spectator_read_only", "只读观战连接不能接管控制权"));
+            return;
+        }
+        performTakeover(client);
+        return;
+    }
+    // Single-writer session rule: only the controller may mutate the world or
+    // spend wallet balance. Standby devices and spectators are receive-only.
+    const bool mutating = type == "input" || type == "chat" || type == "touch" || type == "sit" ||
+                          type == "stand" || type == "pay";
+    if (mutating && client.role != "controller") {
+        if (client.role == "spectate") {
+            sendJson(client, buildError("spectator_read_only",
+                                        "只读观战模式不能发送 " + type + "（仅接收画面、状态与聊天）"));
+        } else {
+            sendJson(client, buildError("not_controller",
+                                        "控制权已在另一台设备接管，本端为只读旁观；发送 takeover 或 POST /api/session/takeover 接管"));
+        }
         return;
     }
     if (type == "input") {

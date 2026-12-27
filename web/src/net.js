@@ -91,6 +91,9 @@ export class NetClient {
         case 'wallet':
           this.handlers.onWallet?.(msg);
           break;
+        case 'session':
+          this.handlers.onSession?.(msg);
+          break;
         case 'pong':
           if (typeof msg.t === 'number') {
             this.rttMs = Math.max(0, Date.now() - msg.t);
