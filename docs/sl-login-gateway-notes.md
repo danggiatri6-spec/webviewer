@@ -154,3 +154,28 @@ webviewer 前端（现有 three.js 渲染 + WASM PlayerWorld 交互规则）
 - **真实浏览器实测（2026-12-27，agni，小号账号）**：浏览器 → Host `/sl-api` → 真实 gateway → `login.cgi` 登录 `online`；点击「进入区域」→ `in_region`，面板显示 `Halosaur · handle 1243547651288064`、位置 `(116.19, 201.50, 53.05)`、`ACK · Handshake · Replied · Movement`、CAPS `10 项`、`↓ 207 / ↑ 13`、徽章 `已入区`；隐私检查 `storageHasWebSession=False`、无 CAPS URL、storage 为空；`logout` 回到 `logged_out`，page errors 0。网关日志只有 method/path/status，无 query/body/密钥。
 
 **仍未实现（阶段 3）**：`LayerData` 地形解码、`ObjectUpdate`/`ImprovedTerseObjectUpdate` 结构化、EventQueueGet、GetTexture(J2K)/GetMesh 下载解码、three.js 真实 SL 场景渲染、区域 crossing/teleport、手机端真实 SL 性能集成。
+
+
+## 12. 阶段 3 已落地：真实 SL 世界解码、资产转码、交互与 three.js 实景渲染（2026-12-27）
+
+- `gateway/sl_world.py`：实现 `ObjectUpdate` / `ObjectUpdateCompressed` / `ImprovedTerseObjectUpdate` / `CoarseLocationUpdate` / `KillObject`、`TextureEntry`（默认贴图 UUID + RGBA 颜色）、`ExtraParams`（`0x0060` 网格 UUID）解析；实现 `SlWorldState` P0–P4 优先级排序与 **Host 端 3D AdBlock** 过滤；实现 `ChatFromViewer`、`ObjectGrab`/`ObjectDeGrab`、`AgentRequestSit`、`TeleportLocationRequest` 编码。
+- `gateway/sl_terrain.py`：实现 `LayerData`（`0x4C` Land）16×16 DCT 分块位流解码器与 `SlTerrainGrid` 降采样高度网格输出（`GET /sl/world/terrain`）。
+- `gateway/sl_textures.py`：实现 `GetTexture` CAPS 拉取与 J2K→WebP 手机端按档位缩放转码（P0–P2 512px / P3 256px / P4 128px / thumb 64px），并发限流 `max(1, cores//2)` + 内存 LRU & 磁盘 `tex/<uuid>_<dim>.webp` 缓存（`GET /sl/texture`）。
+- `gateway/sl_mesh.py`：实现 `GetMesh2`/`GetMesh` CAPS 拉取与二进制 LLSD `LLMesh` LOD 解码（zlib 解压 + 16-bit 顶点/UV 反量化 + 三角形索引），内存 LRU & 磁盘 `mesh/<uuid>_<tier>.json` 缓存（`GET /sl/mesh`）。
+- `gateway/sl_event_queue.py`：实现 `EventQueueGet` CAPS 后台长轮询（502 空闲重试、安全脱敏汇总 `TeleportFinish`/`CrossedRegion`/`ChatterBox` 等事件、退出时发送 `done=true`）。
+- `native/src/host.cpp`：`/sl-api/*` 反向代理白名单同步扩展至 `GET /sl/world/{snapshot,terrain}`、`/sl/texture`、`/sl/mesh` 与 `POST /sl/{chat,control,touch,sit,teleport}`。
+- `web/src/sl_world.js` + `web/src/sl_login.js` + `web/src/main.js`：实现 `SlWorldOverlay`（实时地形网格、带 64 项贴图 LRU 与 48 项 `BufferGeometry` 网格 LRU 的异步资产加载、准星射线拾取），并将 WASD/触控摇杆、公屏聊天、触碰、坐下/站起直连真实 SL 网关。
+- 测试：`gateway/tests` 合计 40 个 unittest 全过、`webviewer_tests` 326 项 C++ 检查全过、`extensions` 99 个单测全过、`quality_unit.mjs` 全过。
+
+## 13. Stage 4 & Stage 5 进展（Linkset / 自动跨区 / 移动端优化 / 真实 L$ 安全付款）
+
+- **Linkset 子部件世界变换**：`SlWorldState` 按 `parent_id` 链递归合成子 prim 的世界坐标与旋转（带环路保护），修正组合家具与建筑子部件的渲染位置。
+- **自动跨区 Handoff**：`EventQueueGet` 收到 `TeleportFinish` 或 `CrossedRegion` 后，`RegionSession.handoff_to_region()` 自动切换 UDP 电路与 CAPS 而不发送 `LogoutRequest`，平滑清空旧区对象与地形。
+- **移动端专项优化**：
+  - `StaticBackdropFreezer`：静止 2 秒（位移 <0.05m）后将 >15m 静态网格烘焙为 256×256 `CubeCamera` 远景，移动瞬间 <1ms 恢复。
+  - 8.5% NDC 磁吸准星 + `navigator.vibrate(15)` 触觉反馈。
+  - `ImmersiveFpController`：呼吸微动、步态起伏、侧移倾斜、冲刺动态 FOV、前移眼位、本地 Web Audio 脚步声与防晕动症折叠面板。
+- **真实 SL 经济与两步安全付款（补齐五大核心动作 Walk/Chat/Touch/Sit/Pay）**：
+  - `MoneyBalanceRequest` (Low 313) / `MoneyBalanceReply` (Low 314)：进区自动拉取真实 L$ 余额并通过 `/sl/region/status` 与 `/sl/money/balance` 同步到前端 HUD。
+  - `RequestPayPrice` (Low 161) / `PayPriceReply` (Low 162)：实时读取目标物体预设的 4 个快捷付款按钮与自定义金额开关。
+  - `MoneyTransferRequest` (Low 311)：强制走服务端两步闸门（`POST /sl/pay/prepare` 签发 60 秒一次性 `confirmToken` 绑定目标/金额/类型 + 单笔上限与余额校验 → `POST /sl/pay` 消费 token 发包），前端弹窗需点击两次确认，杜绝误付。

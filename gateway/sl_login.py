@@ -255,6 +255,8 @@ def interpret_login_response(response: dict) -> dict:
             "display_name": str(responses.get("display_name") or ""),
             "home": responses.get("home") if isinstance(responses.get("home"), dict) else {},
             "inventory_root": responses.get("inventory-root") if isinstance(responses.get("inventory-root"), list) else [],
+            "inventory_skeleton": responses.get("inventory-skeleton") if isinstance(responses.get("inventory-skeleton"), list) else [],
+            "initial_outfit": responses.get("initial-outfit") if isinstance(responses.get("initial-outfit"), list) else [],
             "buddy_list": responses.get("buddy-list") if isinstance(responses.get("buddy-list"), list) else [],
             "access_token": str(responses.get("access_token") or ""),
             "refresh_token": str(responses.get("refresh_token") or ""),

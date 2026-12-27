@@ -20,6 +20,15 @@ Endpoints:
 | GET | `/sl/region/status?webSession=...` | — | live circuit status, position, packet counters, recent local chat, CAPS names |
 | POST | `/sl/logout` | `{webSession}` | sends LogoutRequest, stops UDP pump, drops in-memory session |
 | GET | `/sl/session/status?webSession=...` | — | non-secret session summary (includes `entered` + region name after `/sl/enter`) |
+| GET | `/sl/world/snapshot?webSession=...` | — | prioritized SL objects/avatars (`P0..P4`), `TextureEntry` UUID/color, `ExtraParams` mesh UUID, Host 3D AdBlock filtering |
+| GET | `/sl/world/terrain?webSession=...&step=4` | — | decoded `LayerData` (`0x4C` Land) 16×16 DCT terrain heightfield downsampled for mobile |
+| GET | `/sl/texture?webSession=...&id=<uuid>&tier=P2` | — | `GetTexture` CAPS fetch + J2K→WebP downscaled transcoding (`tex/<uuid>_<dim>.webp` cache) |
+| GET | `/sl/mesh?webSession=...&id=<uuid>&tier=P2` | — | `GetMesh2`/`GetMesh` CAPS fetch + LLMesh binary LLSD LOD decoder (`mesh/<uuid>_<tier>.json` cache) |
+| POST | `/sl/chat` | `{webSession, message, type?, channel?}` | sends reliable `ChatFromViewer` local/whisper/shout message |
+| POST | `/sl/control` | `{webSession, controlFlags?, yaw?, pitch?}` | updates `AgentUpdate` movement flags (10 Hz active / 1 Hz idle) |
+| POST | `/sl/touch` | `{webSession, localId}` | sends reliable `ObjectGrab` + `ObjectDeGrab` to trigger LSL touch |
+| POST | `/sl/sit` | `{webSession, targetId?, stand?}` | sends reliable `AgentRequestSit` or `AGENT_CONTROL_STAND_UP` |
+| POST | `/sl/teleport` | `{webSession, regionHandle, position, lookAt?}` | sends reliable `TeleportLocationRequest` (results arrive on `EventQueueGet`) |
 
 Login flow responses (`ok` true/false):
 
@@ -46,6 +55,19 @@ configurable with `webviewer-host --sl-gateway-port <n>`, `0` disables it):
 | `/sl-api/sl/logout` | `/sl/logout` | POST |
 | `/sl-api/sl/session/status` | `/sl/session/status` | GET |
 | `/sl-api/sl/region/status` | `/sl/region/status` | GET |
+| `/sl-api/sl/world/snapshot` | `/sl/world/snapshot` | GET |
+| `/sl-api/sl/world/terrain` | `/sl/world/terrain` | GET |
+| `/sl-api/sl/texture` | `/sl/texture` | GET (`image/webp`) |
+| `/sl-api/sl/mesh` | `/sl/mesh` | GET |
+| `/sl-api/sl/chat` | `/sl/chat` | POST |
+| `/sl-api/sl/control` | `/sl/control` | POST |
+| `/sl-api/sl/touch` | `/sl/touch` | POST |
+| `/sl-api/sl/sit` | `/sl/sit` | POST |
+| `/sl-api/sl/teleport` | `/sl/teleport` | POST |
+| `/sl-api/sl/money/balance` | `/sl/money/balance` | GET |
+| `/sl-api/sl/pay/price` | `/sl/pay/price` | GET |
+| `/sl-api/sl/pay/prepare` | `/sl/pay/prepare` | POST (issue one-shot confirmToken) |
+| `/sl-api/sl/pay` | `/sl/pay` | POST (requires confirmToken) |
 
 Start both on the PC host:
 
@@ -94,6 +116,7 @@ only (never localStorage/sessionStorage/DOM).
 python3 -m unittest gateway.tests.test_sl_login gateway.tests.test_sl_region   gateway.tests.test_sl_caps gateway.tests.test_sl_region_gateway -v
 ```
 
-Not yet implemented: terrain LayerData / ObjectUpdate decoding, EventQueueGet,
-texture J2K / mesh asset download, region crossing / teleport, and browser
-rendering of the real SL scene.
+Stage 3–5 implemented:
+- Stage 3: `LayerData` terrain decoding, `ObjectUpdate`/`Compressed`/`ImprovedTerse`/`CoarseLocation`/`KillObject` decoding, Host 3D AdBlock, `EventQueueGet` long-poll, `GetTexture` (J2K→WebP) and `GetMesh2` (LLMesh LOD) caching pipelines, live `ChatFromViewer`/`AgentUpdate`/`ObjectGrab`/`AgentRequestSit`/`TeleportLocationRequest`, and three.js live SL world overlay rendering.
+- Stage 4: Linkset child-prim world transform resolution, automatic post-`TeleportFinish`/`CrossedRegion` simulator handoff, mobile 2s stationary Cubemap backdrop freeze, 8.5% NDC magnetic crosshair + haptic feedback, and Immersive First-Person with anti-motion-sickness controls.
+- Stage 5: Real SL economy & safe Pay flow — `MoneyBalanceRequest`/`MoneyBalanceReply` (live L$ balance), `RequestPayPrice`/`PayPriceReply` (object preset buttons & custom box flag), and `MoneyTransferRequest` protected by a server-side two-step one-shot `confirmToken` gate and per-transaction safety cap.

@@ -723,3 +723,129 @@ body[data-role="spectate"] #appDrawerTab, body[data-role="standby"] #appDrawerTa
   .app-drawer-tab { top: 42%; width: 28px; padding: 10px 0; }
   .dock-remove-hint { bottom: 252px; }
 }
+
+/* Stage 3: Live SL world sync & chat controls */
+.sl-live {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sl-live-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.sl-chat-form {
+  display: flex;
+  gap: 6px;
+}
+.sl-chat-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 13px;
+}
+.sl-chat-form button {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.2);
+  color: #e0f2fe;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.sl-tp-form {
+  display: flex;
+  gap: 6px;
+}
+.sl-tp-form input {
+  width: 58px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 12px;
+}
+.sl-tp-form button {
+  flex: 1;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  background: rgba(250, 204, 21, 0.16);
+  color: #fef08a;
+  cursor: pointer;
+  font-size: 12px;
+}
+.sl-nearby {
+  font-size: 12px;
+  color: rgba(226, 232, 240, 0.85);
+  line-height: 1.4;
+}
+
+.sl-fp-box {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+}
+.sl-fp-box summary {
+  cursor: pointer;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+.sl-fp-controls {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sl-range {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #cbd5e1;
+}
+
+/* Real SL two-step pay confirmation warning */
+.modal-desc.sl-real-pay-warn { color: #ffcf6e; font-weight: 600; }
+button.pay-armed { background: #c93b3b !important; border-color: #ff6b6b !important; color: #fff !important; }
+
+/* SL ScriptDialog blue-box menu & IM list */
+.sl-dialog-card { border: 1px solid rgba(92, 168, 255, 0.55); background: rgba(18, 34, 64, 0.95); }
+.sl-dialog-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.sl-dialog-buttons button { padding: 8px 6px; border-radius: 6px; border: 1px solid rgba(130, 190, 255, 0.4); background: rgba(34, 68, 122, 0.85); color: #eef6ff; cursor: pointer; font-size: 13px; }
+.sl-dialog-buttons button:hover { background: rgba(56, 108, 186, 0.95); }
+.sl-im-list { max-height: 96px; overflow-y: auto; font-size: 12px; display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.sl-im-item { padding: 4px 6px; border-radius: 5px; background: rgba(255,255,255,0.06); cursor: pointer; }
+.sl-im-item:hover { background: rgba(92,168,255,0.2); }
+.sl-cam-btn { width: 100%; padding: 6px 8px; margin-bottom: 6px; border-radius: 6px; border: 1px solid rgba(120, 190, 255, 0.45); background: rgba(30, 58, 95, 0.8); color: #e8f4ff; cursor: pointer; font-size: 12px; }
+
+/* Stage 9: Live SL Inventory / Social / Media widgets inside extension cards */
+.sl-ext-box { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.2); font-size: 12px; }
+.sl-ext-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.sl-ext-title { font-weight: 600; color: #e2e8f0; }
+.sl-ext-btn { background: rgba(56, 189, 248, 0.18); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
+.sl-ext-meta { color: #94a3b8; font-size: 11px; margin-bottom: 4px; }
+.sl-ext-list { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.sl-ext-row { background: rgba(30, 41, 59, 0.8); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 6px; padding: 3px 7px; font-size: 11px; cursor: pointer; }
+.sl-ext-item { color: #cbd5e1; padding: 2px 0; font-size: 11px; }
+.sl-ext-friend { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.sl-ext-friend-name { flex: 1; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-ext-audio { width: 100%; height: 30px; margin-top: 4px; }
+.sl-ext-link { display: inline-block; margin-top: 4px; color: #7dd3fc; text-decoration: underline; word-break: break-all; font-size: 11px; }
+
+/* Stage 11: Compact 256m SL Region Minimap Radar */
+.sl-minimap { position: fixed; top: 56px; right: 12px; z-index: 25; background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 10px; padding: 4px; backdrop-filter: blur(6px); box-shadow: 0 4px 16px rgba(0,0,0,0.35); }
+.sl-minimap canvas { display: block; width: 116px; height: 116px; border-radius: 6px; cursor: crosshair; }
+.sl-minimap-label { font-size: 10px; color: #cbd5e1; text-align: center; margin-top: 3px; max-width: 116px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

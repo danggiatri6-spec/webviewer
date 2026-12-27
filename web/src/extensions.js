@@ -27,10 +27,11 @@ function el(tag, className, text) {
 }
 
 export class ExtensionsPanel {
-  constructor({ token = '', standalone = false, copilotContext = null, onToast = () => {}, onChange = () => {}, onOpenChange = null } = {}) {
+  constructor({ token = '', standalone = false, copilotContext = null, slBridge = null, onToast = () => {}, onChange = () => {}, onOpenChange = null } = {}) {
     this.token = token;
     this.standalone = standalone;
     this.copilotContext = copilotContext; // read-only AI copilot context: chat() / player() / interactions()
+    this.slBridge = slBridge; // secret-free live SL gateway bridge (inventory / social / media)
     this.onToast = onToast;
     this.onChange = onChange;
     this.onOpenChange = onOpenChange;
@@ -315,7 +316,169 @@ export class ExtensionsPanel {
       card.appendChild(box);
       this._renderCopilot(box);
     }
+    // Live SL bridges for inventory / social / media when connected to Second Life.
+    if (ext.id === 'inventory' && ext.state === 'running' && !busy && this.slBridge?.isLoggedIn?.()) {
+      const box = el('div', 'sl-ext-box');
+      box.dataset.slExt = 'inventory';
+      card.appendChild(box);
+      this._renderSlInventory(box);
+    }
+    if (ext.id === 'social' && ext.state === 'running' && !busy && this.slBridge?.isLoggedIn?.()) {
+      const box = el('div', 'sl-ext-box');
+      box.dataset.slExt = 'social';
+      card.appendChild(box);
+      this._renderSlSocial(box);
+    }
+    if (ext.id === 'media' && ext.state === 'running' && !busy && this.slBridge?.isConnected?.()) {
+      const box = el('div', 'sl-ext-box');
+      box.dataset.slExt = 'media';
+      card.appendChild(box);
+      this._renderSlMedia(box);
+    }
     return card;
+  }
+
+  // ---- Live SL Inventory / Social / Media widgets (secret-free gateway bridge) ----
+  async _renderSlInventory(boxEl) {
+    if (!boxEl || !this.slBridge) return;
+    boxEl.textContent = '';
+    const head = el('div', 'sl-ext-head');
+    head.appendChild(el('span', 'sl-ext-title', '📦 SL 实景库存'));
+    const btn = el('button', 'sl-ext-btn', '刷新');
+    btn.type = 'button';
+    btn.addEventListener('click', () => this._renderSlInventory(boxEl));
+    head.appendChild(btn);
+    boxEl.appendChild(head);
+    const body = el('div', 'sl-ext-body', '正在读取 SL 库存目录…');
+    boxEl.appendChild(body);
+    try {
+      const res = await this.slBridge.fetchInventoryTree();
+      if (!boxEl.isConnected) return;
+      body.textContent = '';
+      if (!res || !res.ok) {
+        body.textContent = '未能读取 SL 库存树。';
+        return;
+      }
+      const folders = (res.root?.children && res.root.children.length ? res.root.children : res.folders || []).slice(0, 12);
+      body.appendChild(el('div', 'sl-ext-meta', `共 ${res.folderCount || 0} 个文件夹 · CAPS ${res.capsAvailable ? '已就绪' : '仅骨架'}`));
+      const list = el('div', 'sl-ext-list');
+      const itemsOut = el('div', 'sl-ext-items');
+      for (const f of folders) {
+        const row = el('button', 'sl-ext-row', `📁 ${f.name}`);
+        row.type = 'button';
+        row.addEventListener('click', async () => {
+          itemsOut.textContent = `正在拉取「${f.name}」…`;
+          try {
+            const fres = await this.slBridge.fetchInventoryFolder(f.id);
+            if (!itemsOut.isConnected) return;
+            itemsOut.textContent = '';
+            const items = fres?.items || [];
+            if (!items.length) {
+              itemsOut.appendChild(el('div', 'sl-ext-meta', `「${f.name}」下暂无直接物品（子目录 ${(fres?.folders || []).length} 个）`));
+              return;
+            }
+            itemsOut.appendChild(el('div', 'sl-ext-meta', `「${f.name}」· ${items.length} 件物品`));
+            for (const it of items.slice(0, 15)) {
+              itemsOut.appendChild(el('div', 'sl-ext-item', `• ${it.name} (${it.inventoryType || it.type || 'item'})`));
+            }
+          } catch (err) {
+            itemsOut.textContent = `拉取失败：${err.message || err}`;
+          }
+        });
+        list.appendChild(row);
+      }
+      body.appendChild(list);
+      body.appendChild(itemsOut);
+    } catch (err) {
+      if (boxEl.isConnected) body.textContent = `SL 库存读取失败：${err.message || err}`;
+    }
+  }
+
+  async _renderSlSocial(boxEl) {
+    if (!boxEl || !this.slBridge) return;
+    boxEl.textContent = '';
+    const head = el('div', 'sl-ext-head');
+    head.appendChild(el('span', 'sl-ext-title', '👥 SL 实景好友'));
+    const btn = el('button', 'sl-ext-btn', '刷新');
+    btn.type = 'button';
+    btn.addEventListener('click', () => this._renderSlSocial(boxEl));
+    head.appendChild(btn);
+    boxEl.appendChild(head);
+    const body = el('div', 'sl-ext-body', '正在读取 SL 好友列表…');
+    boxEl.appendChild(body);
+    try {
+      const res = await this.slBridge.fetchSocialFriends();
+      if (!boxEl.isConnected) return;
+      body.textContent = '';
+      if (!res || !res.ok) {
+        body.textContent = '未能读取 SL 好友列表。';
+        return;
+      }
+      const friends = res.friends || [];
+      body.appendChild(el('div', 'sl-ext-meta', `${res.total || 0} 位好友 · ${res.online || 0} 位在线`));
+      if (!friends.length) {
+        body.appendChild(el('div', 'sl-ext-item', '好友列表为空。'));
+        return;
+      }
+      for (const f of friends.slice(0, 12)) {
+        const row = el('div', 'sl-ext-friend');
+        row.appendChild(el('span', `ext-dot ${f.online ? 'ok' : 'off'}`));
+        row.appendChild(el('span', 'sl-ext-friend-name', `${f.name}${f.online ? ' · 在线' : ''}`));
+        const imBtn = el('button', 'sl-ext-btn', '私聊');
+        imBtn.type = 'button';
+        imBtn.addEventListener('click', () => this.slBridge.openImForAgent(f.id, f.name));
+        row.appendChild(imBtn);
+        body.appendChild(row);
+      }
+    } catch (err) {
+      if (boxEl.isConnected) body.textContent = `SL 好友读取失败：${err.message || err}`;
+    }
+  }
+
+  async _renderSlMedia(boxEl) {
+    if (!boxEl || !this.slBridge) return;
+    boxEl.textContent = '';
+    const head = el('div', 'sl-ext-head');
+    head.appendChild(el('span', 'sl-ext-title', '🎵 SL 地块音频 / 媒体'));
+    const btn = el('button', 'sl-ext-btn', '重新探测');
+    btn.type = 'button';
+    btn.addEventListener('click', () => this._renderSlMedia(boxEl));
+    head.appendChild(btn);
+    boxEl.appendChild(head);
+    const body = el('div', 'sl-ext-body', '正在读取当前地块媒体流…');
+    boxEl.appendChild(body);
+    try {
+      const res = await this.slBridge.fetchParcelMedia(true);
+      if (!boxEl.isConnected) return;
+      body.textContent = '';
+      const p = res?.parcel;
+      if (!p) {
+        body.textContent = '尚未收到当前地块的 ParcelProperties 推送（稍后点击重新探测）。';
+        return;
+      }
+      body.appendChild(el('div', 'sl-ext-meta', `地块：${p.name || '未命名地块'}（${p.area || 0} m²）`));
+      if (p.musicUrl) {
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.preload = 'none';
+        audio.src = p.musicUrl;
+        audio.className = 'sl-ext-audio';
+        body.appendChild(audio);
+      } else {
+        body.appendChild(el('div', 'sl-ext-item', '当前地块未配置背景音频流（MusicURL）。'));
+      }
+      if (p.mediaUrl) {
+        const link = document.createElement('a');
+        link.href = p.mediaUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.className = 'sl-ext-link';
+        link.textContent = `打开地块媒体：${p.mediaDesc || p.mediaUrl}`;
+        body.appendChild(link);
+      }
+    } catch (err) {
+      if (boxEl.isConnected) body.textContent = `SL 地块媒体读取失败：${err.message || err}`;
+    }
   }
 
   // ---- AI copilot (read-only: analysis only, never sends world/wallet actions) ----
@@ -370,7 +533,13 @@ export class ExtensionsPanel {
         body = { messages: ctx.chat() };
       } else {
         url = '/ext/ai-copilot/copilot/recommend';
-        body = { player: ctx.player(), interactions: ctx.interactions(), intent: (intentEl && intentEl.value.trim()) || '' };
+        const slWorld = typeof ctx.slWorld === 'function' ? ctx.slWorld() : null;
+        body = {
+          player: ctx.player(),
+          interactions: ctx.interactions(),
+          intent: (intentEl && intentEl.value.trim()) || '',
+          ...(slWorld ? { slWorld } : {}),
+        };
       }
       const res = await this._fetchJson(url, {
         method: 'POST',
@@ -391,7 +560,9 @@ export class ExtensionsPanel {
         out.dataset.kind = res.kind || 'interaction_recommend';
         out.dataset.summary = res.summaryText || '';
         const sugg = res.suggestions || [];
-        out.appendChild(el('div', 'copilot-meta', `交互推荐 · ${sugg.length} 条只读建议（不执行）`));
+        const srcTag = res.source === 'sl_live' ? 'SL 实景' : '本地场景';
+        out.appendChild(el('div', 'copilot-meta', `${srcTag}交互推荐 · ${sugg.length} 条只读建议（不执行）`));
+        if (res.regionSummary) out.appendChild(el('div', 'copilot-topics', res.regionSummary));
         if (!sugg.length) {
           out.appendChild(el('div', 'copilot-line', res.summaryText || '当前位置附近没有可推荐的交互点。'));
         }

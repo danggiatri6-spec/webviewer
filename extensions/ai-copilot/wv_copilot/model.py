@@ -25,10 +25,11 @@ _TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_'-]{1,}|[\u4e00-\u9fff]+")
 _QUESTION_RE = re.compile(r"[?？]")
 _ACTION_ALIASES = {
     "sit": ("坐", "座位", "坐下", "sit", "seat"),
-    "pay": ("付", "打赏", "小费", "pay", "tip"),
+    "pay": ("付", "打赏", "小费", "商店", "售货", "pay", "tip", "shop", "vendor"),
+    "greet": ("人", "化身", "玩家", "朋友", "打招呼", "谁", "avatar", "people", "who", "greet", "chat"),
     "touch": ("碰", "触摸", "看看", "看", "touch", "look"),
 }
-ACTION_LABELS = {"sit": "坐下", "touch": "触碰", "pay": "付款"}
+ACTION_LABELS = {"sit": "坐下", "touch": "触碰", "pay": "付款", "greet": "打招呼"}
 
 
 class ValidationError(ValueError):
@@ -177,7 +178,73 @@ def _detect_preferred_action(intent: str):
     return None
 
 
-def rank_interactions(player, raw_interactions, intent: str = "", limit: int = 5) -> dict:
+_SL_SIT_KEYWORDS = ("chair", "seat", "sofa", "bench", "stool", "couch", "sit", "椅", "凳", "沙发", "座")
+_SL_PAY_KEYWORDS = ("tip", "pay", "vendor", "shop", "store", "buy", "donate", "小费", "打赏", "售货", "商店")
+
+
+def _classify_sl_object(obj: dict) -> str:
+    name = str(obj.get("name") or "").lower()
+    if any(k in name for k in _SL_PAY_KEYWORDS):
+        return "pay"
+    if any(k in name for k in _SL_SIT_KEYWORDS):
+        return "sit"
+    return "touch"
+
+
+def normalize_sl_world(raw_sl) -> dict | None:
+    if not isinstance(raw_sl, dict):
+        return None
+    objects = raw_sl.get("objects") if isinstance(raw_sl.get("objects"), list) else []
+    avatars = raw_sl.get("avatars") if isinstance(raw_sl.get("avatars"), list) else []
+    pos = raw_sl.get("position")
+    norm_pos = None
+    if isinstance(pos, list) and 2 <= len(pos) <= 3 and all(_finite_number(v) for v in pos):
+        norm_pos = [float(v) for v in pos]
+    norm_objs = []
+    for o in objects[:120]:
+        if not isinstance(o, dict):
+            continue
+        opos = o.get("pos") or o.get("position")
+        if not (isinstance(opos, list) and 2 <= len(opos) <= 3 and all(_finite_number(v) for v in opos)):
+            continue
+        oid = str(o.get("fullId") or o.get("id") or o.get("localId") or "").strip()
+        if not oid:
+            continue
+        name = _clip(str(o.get("name") or f"SL 物体 #{o.get('localId', '')}"), 64)
+        norm_objs.append({
+            "entity": oid[:64],
+            "label": name,
+            "pos": [float(v) for v in opos],
+            "interactive": bool(o.get("interactive", False)),
+            "isAvatar": bool(o.get("isAvatar", False)),
+            "action": "greet" if o.get("isAvatar") else _classify_sl_object(o),
+        })
+    norm_avs = []
+    for a in avatars[:40]:
+        if not isinstance(a, dict):
+            continue
+        apos = a.get("pos") or a.get("position")
+        if not (isinstance(apos, list) and 2 <= len(apos) <= 3 and all(_finite_number(v) for v in apos)):
+            continue
+        aid = str(a.get("id") or a.get("fullId") or a.get("name") or "").strip()
+        if not aid:
+            continue
+        norm_avs.append({
+            "entity": aid[:64],
+            "label": _clip(str(a.get("name") or f"化身 {aid[:8]}"), 64),
+            "pos": [float(v) for v in apos],
+        })
+    bal = raw_sl.get("moneyBalance")
+    return {
+        "regionName": _clip(str(raw_sl.get("regionName") or ""), 64),
+        "position": norm_pos,
+        "moneyBalance": int(bal) if isinstance(bal, int) and not isinstance(bal, bool) else None,
+        "objects": norm_objs,
+        "avatars": norm_avs,
+    }
+
+
+def rank_interactions(player, raw_interactions, intent: str = "", limit: int = 5, sl_world=None) -> dict:
     """Rank nearby seats / touchables / pay targets by distance (intent-aware)."""
     if not isinstance(player, dict):
         raise ValidationError("player must be an object with pos")
@@ -202,6 +269,43 @@ def rank_interactions(player, raw_interactions, intent: str = "", limit: int = 5
             if action == "sit":
                 item["seatId"] = entry["seatId"]
             candidates.append(item)
+    sl_ctx = normalize_sl_world(sl_world)
+    source = "sandbox"
+    region_summary = ""
+    if sl_ctx and (sl_ctx["objects"] or sl_ctx["avatars"] or sl_ctx["regionName"]):
+        source = "sl_live"
+        sl_pos = sl_ctx["position"] or [px, py, pz or 0.0]
+        spx, spy = float(sl_pos[0]), float(sl_pos[1])
+        spz = float(sl_pos[2]) if len(sl_pos) == 3 else None
+        seen_ids = set()
+        sl_candidates = []
+        for a in sl_ctx["avatars"]:
+            if a["entity"] in seen_ids:
+                continue
+            seen_ids.add(a["entity"])
+            apos = a["pos"]
+            dz = (apos[2] - spz) if (spz is not None and len(apos) == 3) else 0.0
+            dist = math.sqrt((apos[0] - spx) ** 2 + (apos[1] - spy) ** 2 + dz * dz)
+            sl_candidates.append({"action": "greet", "entity": a["entity"], "label": a["label"], "distance": round(dist, 2)})
+        for o in sl_ctx["objects"]:
+            if o["entity"] in seen_ids:
+                continue
+            seen_ids.add(o["entity"])
+            opos = o["pos"]
+            dz = (opos[2] - spz) if (spz is not None and len(opos) == 3) else 0.0
+            dist = math.sqrt((opos[0] - spx) ** 2 + (opos[1] - spy) ** 2 + dz * dz)
+            sl_candidates.append({"action": o["action"], "entity": o["entity"], "label": o["label"], "distance": round(dist, 2)})
+        if sl_candidates:
+            candidates = sl_candidates
+        parts = []
+        if sl_ctx["regionName"]:
+            parts.append(f"区域 {sl_ctx['regionName']}")
+        if sl_ctx["position"]:
+            p3 = sl_ctx["position"]
+            parts.append(f"坐标 ({p3[0]:.1f}, {p3[1]:.1f}, {p3[2] if len(p3) > 2 else 0:.1f})")
+        if sl_ctx["moneyBalance"] is not None:
+            parts.append(f"余额 L${sl_ctx['moneyBalance']}")
+        region_summary = " · ".join(parts)
     candidates.sort(key=lambda c: (0 if preferred and c["action"] == preferred else 1, c["distance"], c["action"], c["entity"]))
     suggestions = []
     for rank, c in enumerate(candidates[:limit], start=1):
@@ -221,7 +325,11 @@ def rank_interactions(player, raw_interactions, intent: str = "", limit: int = 5
         text += "。"
     else:
         text = "当前位置附近没有可推荐的交互点。"
-    return {
+    out_res = {
         "kind": "interaction_recommend", "intent": _clip(intent, 60) if intent else "",
         "preferredAction": preferred or "", "suggestions": suggestions, "summaryText": text,
+        "source": source,
     }
+    if region_summary:
+        out_res["regionSummary"] = region_summary
+    return out_res

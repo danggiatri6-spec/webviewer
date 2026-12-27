@@ -4,6 +4,7 @@
 //    weather presets (clear / overcast / light-rain / heavy-rain / snow).
 
 import * as THREE from 'three';
+import { withAssetToken } from './pixels.js';
 
 const WEATHER = {
   clear:      { zenith: 0x2f6fd0, horizon: 0xc7ddf2, sun: 1.0,  fogNear: 170, fogFar: 900 },
@@ -63,7 +64,7 @@ export async function buildSky(sceneDesc, shared, scene) {
 
   if (env.equirect && env.image) {
     try {
-      const tex = await new THREE.TextureLoader().loadAsync(`${desc.assetBase || '/assets/'}${env.image}`);
+      const tex = await new THREE.TextureLoader().loadAsync(withAssetToken(`${desc.assetBase || '/assets/'}${env.image}`));
       tex.colorSpace = THREE.SRGBColorSpace;
       const geo = new THREE.SphereGeometry(1400, 48, 32);
       const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false });

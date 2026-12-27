@@ -1,9 +1,27 @@
 // Decode an image from the host into RGBA pixel data (browser decoder).
 
+// Host mode bound to a LAN address requires ?token= on /assets/*. Since
+// <img>/TextureLoader/GLTFLoader cannot send X-WebViewer-Token headers, append
+// the token that main.js already stored for this tab.
+export function withAssetToken(url) {
+  if (!url || /^(blob:|data:)/i.test(url)) return url;
+  try {
+    const token = new URLSearchParams(location.search).get('token')
+      || sessionStorage.getItem('wv_token') || '';
+    if (!token) return url;
+    const u = new URL(url, location.href);
+    if (u.origin !== location.origin) return url;
+    if (!u.searchParams.has('token')) u.searchParams.set('token', token);
+    return u.pathname + u.search + u.hash;
+  } catch (_) {
+    return url;
+  }
+}
+
 export async function loadImagePixels(url) {
   const img = new Image();
   img.decoding = 'async';
-  img.src = url;
+  img.src = withAssetToken(url);
   await new Promise((resolve, reject) => {
     if (img.complete && img.naturalWidth > 0) {
       resolve();

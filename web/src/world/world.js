@@ -8,6 +8,9 @@ import { buildTerrain } from './terrain.js';
 import { buildWater } from './water.js';
 import { buildModels } from './models.js';
 import { DprController, detectQuality, shortestAngle } from './quality.js';
+import { StaticBackdropFreezer } from './cubemap_freeze.js';
+import { ImmersiveFpController, createLocalFootstepAudio } from './immersive_fp.js';
+import { SpringArmCameraRig } from './camera_rig.js';
 
 const EYE_DEFAULT = 1.7;
 
@@ -65,6 +68,28 @@ export class WorldRenderer {
     this._prevPitch = 0;
     this.frameCount = 0;
     this.paused = false;
+    this.backdropFreezer = new StaticBackdropFreezer(THREE, this.renderer, this.scene, this.camera, {
+      enabled: !!this.quality.mobile,
+    });
+    this._extraFreezeGroups = [];
+    this._tickCallbacks = [];
+    this.immersiveFp = new ImmersiveFpController({
+      enabled: false,
+      baseFovDeg: 72,
+      onFootstep: createLocalFootstepAudio(),
+    });
+    this._prevPos = { x: 0, y: 0, z: 0 };
+    this._fpForward = new THREE.Vector3();
+    this._fpLeft = new THREE.Vector3();
+    this._fpUp = new THREE.Vector3(0, 0, 1);
+    this._fpQuat = new THREE.Quaternion();
+    this.cameraRig = new SpringArmCameraRig({ mode: 'first', targetDistance: 3.2, wallMargin: 0.25, autoFirstPersonDist: 0.55 });
+    this._camRaycaster = new THREE.Raycaster();
+    this._camRayOrigin = new THREE.Vector3();
+    this._camRayDir = new THREE.Vector3();
+    this._selfAvatar = this._buildSelfAvatarPlaceholder();
+    this._selfAvatar.visible = false;
+    this.scene.add(this._selfAvatar);
     if (document.body) {
       document.body.dataset.quality = this.quality.mobile ? (this.quality.lowEnd ? 'mobile-low' : 'mobile') : 'desktop';
       document.body.dataset.dpr = String(this.currentPixelRatio);
@@ -140,6 +165,71 @@ export class WorldRenderer {
     };
   }
 
+  _buildSelfAvatarPlaceholder() {
+    const grp = new THREE.Group();
+    grp.name = 'wv-self-avatar';
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0x4ea8de,
+      roughness: 0.65,
+      metalness: 0.05,
+      side: THREE.FrontSide,
+    });
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.72, 6, 12), bodyMat);
+    torso.rotation.x = Math.PI / 2;
+    torso.position.z = 0.95;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), bodyMat);
+    head.position.z = 1.62;
+    grp.add(torso, head);
+    return grp;
+  }
+
+  addTickCallback(fn) {
+    if (typeof fn === 'function' && !this._tickCallbacks.includes(fn)) {
+      this._tickCallbacks.push(fn);
+    }
+  }
+
+  getCameraMode() {
+    return this.cameraRig.getMode();
+  }
+
+  setCameraMode(mode) {
+    const m = this.cameraRig.setMode(mode);
+    if (document.body) document.body.dataset.cameraMode = m;
+    return m;
+  }
+
+  toggleCameraMode() {
+    const m = this.cameraRig.toggleMode();
+    if (document.body) document.body.dataset.cameraMode = m;
+    return m;
+  }
+
+  adjustCameraDistance(deltaMeters) {
+    const m = this.cameraRig.adjustDistance(deltaMeters);
+    if (document.body) document.body.dataset.cameraMode = m;
+    return m;
+  }
+
+  _raycastSpringArm(origin, dir, maxDist) {
+    const targets = [];
+    if (this.modelsGroup) targets.push(this.modelsGroup);
+    for (const g of this._extraFreezeGroups) {
+      if (g && g.visible) targets.push(g);
+    }
+    if (targets.length === 0) return null;
+    this._camRayOrigin.set(origin[0], origin[1], origin[2]);
+    this._camRayDir.set(dir[0], dir[1], dir[2]);
+    this._camRaycaster.set(this._camRayOrigin, this._camRayDir);
+    this._camRaycaster.near = 0.05;
+    this._camRaycaster.far = maxDist;
+    const hits = this._camRaycaster.intersectObjects(targets, true);
+    for (const h of hits) {
+      if (h.object && h.object.visible && h.distance >= 0.05) return h.distance;
+    }
+    return null;
+  }
+
   // Called when resuming from Pocket Mode so the interpolation clock does not jump.
   resetClock() {
     this._lastFrame = performance.now();
@@ -198,8 +288,67 @@ export class WorldRenderer {
     const dx = cp * Math.cos(cur.yaw);
     const dy = cp * Math.sin(cur.yaw);
     const dz = Math.sin(cur.pitch);
-    this.camera.position.set(ex, ey, ez);
-    this.camera.lookAt(ex + dx, ey + dy, ez + dz);
+    const vx = (cur.x - this._prevPos.x) / dt;
+    const vy = (cur.y - this._prevPos.y) / dt;
+    this._prevPos.x = cur.x;
+    this._prevPos.y = cur.y;
+    this._prevPos.z = cur.z;
+    const horizSpeed = Math.hypot(vx, vy);
+    const leftX = -Math.sin(cur.yaw);
+    const leftY = Math.cos(cur.yaw);
+    const strafeSpeed = vx * leftX + vy * leftY;
+
+    const fp = this.immersiveFp.update({
+      dt,
+      timeSec: this._clock,
+      horizSpeed,
+      strafeSpeed,
+      onGround: this.eyeHeight > 1.4,
+    });
+    const rigOut = this.cameraRig.update({
+      dt,
+      eyePos: [ex, ey, ez],
+      lookDir: [dx, dy, dz],
+      raycastDistance: (o, d, maxD) => this._raycastSpringArm(o, d, maxD),
+    });
+    if (this._selfAvatar) {
+      this._selfAvatar.visible = !!rigOut.showSelfAvatar;
+      if (rigOut.showSelfAvatar) {
+        this._selfAvatar.position.set(cur.x, cur.y, cur.z);
+        this._selfAvatar.rotation.z = cur.yaw;
+      }
+    }
+    if (rigOut.effectiveFirstPerson) {
+      const camX = ex + dx * fp.forwardOffset + leftX * fp.lateralOffset;
+      const camY = ey + dy * fp.forwardOffset + leftY * fp.lateralOffset;
+      const camZ = ez + dz * fp.forwardOffset + fp.verticalOffset;
+      this.camera.position.set(camX, camY, camZ);
+      if (Math.abs(fp.rollRad) > 1e-5) {
+        this._fpForward.set(dx, dy, dz).normalize();
+        this._fpQuat.setFromAxisAngle(this._fpForward, fp.rollRad);
+        this._fpUp.set(0, 0, 1).applyQuaternion(this._fpQuat);
+        this.camera.up.copy(this._fpUp);
+      } else if (this.camera.up.x !== 0 || this.camera.up.y !== 0 || this.camera.up.z !== 1) {
+        this.camera.up.set(0, 0, 1);
+      }
+      this.camera.lookAt(camX + dx, camY + dy, camZ + dz);
+      if (Math.abs(this.camera.fov - fp.fovDeg) > 0.02) {
+        this.camera.fov = fp.fovDeg;
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      const [cx, cy, cz] = rigOut.camPos;
+      const [lx, ly, lz] = rigOut.lookAt;
+      this.camera.position.set(cx, cy, cz);
+      if (this.camera.up.x !== 0 || this.camera.up.y !== 0 || this.camera.up.z !== 1) {
+        this.camera.up.set(0, 0, 1);
+      }
+      this.camera.lookAt(lx, ly, lz);
+      if (Math.abs(this.camera.fov - 72) > 0.02) {
+        this.camera.fov = 72;
+        this.camera.updateProjectionMatrix();
+      }
+    }
 
     // Dynamic resolution scaling: drop DPR while turning fast, restore after calm.
     if (this.dprController) {
@@ -210,10 +359,16 @@ export class WorldRenderer {
     this._prevYaw = cur.yaw;
     this._prevPitch = cur.pitch;
 
+    if (this.backdropFreezer) {
+      const groups = this.modelsGroup ? [this.modelsGroup, ...this._extraFreezeGroups] : this._extraFreezeGroups;
+      this.backdropFreezer.update(this.camera.position, now, groups);
+    }
+
     if (this.water) {
       this.water.material.uniforms.uTime.value = this._clock;
     }
 
+    for (const fn of this._tickCallbacks) fn(this._clock, dt);
     this.renderer.render(this.scene, this.camera);
   }
 

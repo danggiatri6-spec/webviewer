@@ -311,5 +311,54 @@ class CopilotApiTests(unittest.TestCase):
         self.assertEqual(resp.payload["suggestions"], [])
 
 
+    def test_recommend_with_live_sl_world_context(self):
+        res = self.service.recommend({
+            "player": {"pos": [0.0, 0.0, 0.0]},
+            "interactions": {},
+            "intent": "找个最近的椅子坐下",
+            "slWorld": {
+                "regionName": "Halosaur",
+                "position": [120.0, 200.0, 50.0],
+                "moneyBalance": 320,
+                "objects": [
+                    {"fullId": "obj-tip", "name": "Club Tip Jar", "pos": [121.0, 200.0, 50.0], "interactive": True},
+                    {"fullId": "obj-chair", "name": "Lounge Sofa Chair", "pos": [123.0, 200.0, 50.0], "interactive": True},
+                    {"fullId": "obj-door", "name": "Main Door", "pos": [122.0, 200.0, 50.0], "interactive": True},
+                ],
+                "avatars": [
+                    {"id": "av-1", "name": "Alice Resident", "pos": [124.0, 200.0, 50.0]},
+                ],
+            },
+        })
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["readOnly"])
+        self.assertFalse(res["executesActions"])
+        self.assertEqual(res["source"], "sl_live")
+        self.assertIn("Halosaur", res["regionSummary"])
+        self.assertIn("L$320", res["regionSummary"])
+        # Intent "坐下" must prioritize the chair over the closer tip jar
+        self.assertEqual(res["suggestions"][0]["entity"], "obj-chair")
+        self.assertEqual(res["suggestions"][0]["action"], "sit")
+
+        # Intent "附近有哪些人" must prioritize avatar greeting
+        res_people = self.service.recommend({
+            "player": {"pos": [0.0, 0.0, 0.0]},
+            "interactions": {},
+            "intent": "附近有哪些人可以打招呼",
+            "slWorld": {
+                "regionName": "Halosaur",
+                "position": [120.0, 200.0, 50.0],
+                "objects": [
+                    {"fullId": "obj-tip", "name": "Club Tip Jar", "pos": [121.0, 200.0, 50.0]},
+                ],
+                "avatars": [
+                    {"id": "av-1", "name": "Alice Resident", "pos": [124.0, 200.0, 50.0]},
+                ],
+            },
+        })
+        self.assertEqual(res_people["suggestions"][0]["action"], "greet")
+        self.assertEqual(res_people["suggestions"][0]["entity"], "av-1")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

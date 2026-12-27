@@ -102,7 +102,7 @@ class CopilotService:
             limit = 5
         intent = payload.get("intent") if isinstance(payload.get("intent"), str) else ""
         try:
-            result = rank_interactions(payload.get("player"), payload.get("interactions"), intent=intent, limit=limit)
+            result = rank_interactions(payload.get("player"), payload.get("interactions"), intent=intent, limit=limit, sl_world=payload.get("slWorld"))
             digest = _digest({"player": payload.get("player"), "intent": intent,
                               "interactions": payload.get("interactions") or {}})
         except ValidationError as err:

@@ -8,6 +8,9 @@ Endpoints (JSON):
   POST /sl/logout        {webSession}
   GET  /sl/session/status?webSession=...  (non-secret summary of stored session)
   GET  /sl/region/status?webSession=...   (live region circuit / position / CAPS summary)
+  GET  /sl/world/snapshot?webSession=...  (prioritized SL objects, avatars, water height)
+  POST /sl/chat          {webSession, message, type?, channel?}
+  POST /sl/control       {webSession, controlFlags?, yaw?, pitch?}
 
 Security model:
   * credentials are forwarded only to Linden's login.cgi and never stored;
@@ -35,13 +38,17 @@ if __package__ in (None, ""):
         SlLoginTransportError, login_to_simulator, public_login_result,
     )
     from gateway.sl_region_session import RegionSession
+    from gateway.sl_mesh import SlMeshError, SlMeshPipeline
+    from gateway.sl_textures import SlTextureError, SlTexturePipeline
 else:
     from . import __version__
     from .sl_login import (
         GRID_ALIASES, LoginRequest, SlLoginError, SlLoginInputError, SlLoginProtocolError,
         SlLoginTransportError, login_to_simulator, public_login_result,
     )
+    from .sl_mesh import SlMeshError, SlMeshPipeline
     from .sl_region_session import RegionSession
+    from .sl_textures import SlTextureError, SlTexturePipeline
 
 MAX_BODY_BYTES = 64 * 1024
 LOGIN_FIELDS = ("username", "password", "grid", "start", "accept_tos", "read_critical",
@@ -73,6 +80,10 @@ class SessionStore:
             "agent_region_access": result.get("agent_region_access", ""),
             "start_location": result.get("start_location", ""),
             "home": result.get("home", {}),
+            "inventory_root": result.get("inventory_root") if isinstance(result.get("inventory_root"), list) else [],
+            "inventory_skeleton": result.get("inventory_skeleton") if isinstance(result.get("inventory_skeleton"), list) else [],
+            "initial_outfit": result.get("initial_outfit") if isinstance(result.get("initial_outfit"), list) else [],
+            "buddy_list": result.get("buddy_list") if isinstance(result.get("buddy_list"), list) else [],
             "login_at": time.time(),
             "region_session": None,
         }
@@ -99,7 +110,10 @@ class LoginGateway:
     def __init__(self, *, default_grid: str = "agni", login_url: str | None = None,
                  http_post=None, timeout: float = 30.0,
                  region_client_factory=None, caps_fetcher=None,
-                 region_connect_timeout: float = 12.0, caps_timeout: float = 12.0) -> None:
+                 region_connect_timeout: float = 12.0, caps_timeout: float = 12.0,
+                 texture_pipeline: SlTexturePipeline | None = None,
+                 mesh_pipeline: SlMeshPipeline | None = None,
+                 eq_http_post=None, enable_event_queue: bool = True) -> None:
         self.default_grid = default_grid
         self.login_url = login_url  # optional override (loopback mock only if http)
         self.http_post = http_post
@@ -108,6 +122,10 @@ class LoginGateway:
         self.caps_fetcher = caps_fetcher
         self.region_connect_timeout = region_connect_timeout
         self.caps_timeout = caps_timeout
+        self.texture_pipeline = texture_pipeline or SlTexturePipeline()
+        self.mesh_pipeline = mesh_pipeline or SlMeshPipeline()
+        self.eq_http_post = eq_http_post
+        self.enable_event_queue = bool(enable_event_queue)
         self.sessions = SessionStore()
 
     def handle_login(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -174,6 +192,10 @@ class LoginGateway:
             caps_fetcher=self.caps_fetcher,
             connect_timeout=self.region_connect_timeout if timeout is None else max(0.1, min(float(timeout), 30.0)),
             caps_timeout=self.caps_timeout,
+            texture_pipeline=self.texture_pipeline,
+            mesh_pipeline=self.mesh_pipeline,
+            eq_http_post=self.eq_http_post,
+            enable_event_queue=self.enable_event_queue,
         )
         session["region_session"] = region
         state = region.start(timeout=self.region_connect_timeout if timeout is None else max(0.1, min(float(timeout), 30.0)))
@@ -189,6 +211,417 @@ class LoginGateway:
         if region is None:
             return 200, {"ok": True, "entered": False, "connected": False, "status": "not_entered"}
         return 200, {**region.public_state(), "entered": bool(region.public_state().get("connected"))}
+
+    def handle_world_snapshot(self, token: str, params: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        session = self.sessions.get(token) if token else None
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}
+        qp = params or {}
+        try:
+            max_objects = int(qp.get("maxObjects", "200"))
+        except ValueError:
+            max_objects = 200
+        try:
+            max_distance = float(qp.get("maxDistance", "96"))
+        except ValueError:
+            max_distance = 96.0
+        adblock_raw = (qp.get("adblock", "1") or "1").strip().lower()
+        adblock = adblock_raw not in ("0", "false", "no", "off")
+        return 200, region.world_snapshot(
+            max_objects=max_objects, max_distance=max_distance, adblock=adblock,
+        )
+
+    def handle_world_terrain(self, token: str, params: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        session = self.sessions.get(token) if token else None
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}
+        qp = params or {}
+        try:
+            step = int(qp.get("step", "4"))
+        except ValueError:
+            step = 4
+        return 200, region.terrain_snapshot(step=step)
+
+    def handle_texture(self, token: str, params: dict[str, str] | None = None) -> tuple[int, bytes | dict[str, Any], dict[str, str]]:
+        session = self.sessions.get(token) if token else None
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}, {}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}, {}
+        qp = params or {}
+        tex_id = qp.get("id", "")
+        tier = qp.get("tier", "P2")
+        try:
+            webp, hdrs = region.fetch_texture_webp(tex_id, tier=tier)
+            return 200, webp, hdrs
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}, {}
+        except SlTextureError as exc:
+            return 502, {"ok": False, "error": str(exc)}, {}
+        except Exception as exc:  # noqa: BLE001
+            return 502, {"ok": False, "error": type(exc).__name__}, {}
+
+    def handle_chat(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = payload.get("webSession") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token:
+            return 400, {"ok": False, "error": "webSession_required"}
+        message = payload.get("message")
+        if not isinstance(message, str) or not message.strip():
+            return 400, {"ok": False, "error": "message_required"}
+        if len(message.encode("utf-8")) > 1022:
+            return 400, {"ok": False, "error": "message_too_long"}
+        session = self.sessions.get(token)
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}
+        chat_type = int(payload.get("type", 1))
+        if chat_type not in (0, 1, 2):
+            return 400, {"ok": False, "error": "invalid_chat_type"}
+        channel = int(payload.get("channel", 0))
+        try:
+            res = region.send_chat(message.strip(), chat_type=chat_type, channel=channel)
+            return 200, res
+        except Exception as exc:  # noqa: BLE001
+            return 502, {"ok": False, "error": type(exc).__name__}
+
+    def handle_touch(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = payload.get("webSession") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token:
+            return 400, {"ok": False, "error": "webSession_required"}
+        try:
+            local_id = int(payload.get("localId"))
+            if local_id <= 0:
+                raise ValueError()
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "invalid_local_id"}
+        session = self.sessions.get(token)
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}
+        try:
+            return 200, region.touch_object(local_id)
+        except Exception as exc:  # noqa: BLE001
+            return 502, {"ok": False, "error": type(exc).__name__}
+
+    def handle_mesh(self, token: str, params: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        session = self.sessions.get(token) if token else None
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}
+        qp = params or {}
+        try:
+            return 200, region.fetch_mesh(qp.get("id", ""), tier=qp.get("tier", "P2"))
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except SlMeshError as exc:
+            return 502, {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return 502, {"ok": False, "error": type(exc).__name__}
+
+    def handle_sit(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = payload.get("webSession") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token:
+            return 400, {"ok": False, "error": "webSession_required"}
+        session = self.sessions.get(token)
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}
+        stand = bool(payload.get("stand"))
+        target_id = payload.get("targetId")
+        try:
+            return 200, region.sit_or_stand(str(target_id) if target_id else None, stand=stand)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return 502, {"ok": False, "error": type(exc).__name__}
+
+    def handle_teleport(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = payload.get("webSession") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token:
+            return 400, {"ok": False, "error": "webSession_required"}
+        session = self.sessions.get(token)
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}
+        try:
+            handle = int(payload["regionHandle"])
+            pos = payload.get("position") or [128.0, 128.0, 25.0]
+            pos3 = (float(pos[0]), float(pos[1]), float(pos[2]))
+            la = payload.get("lookAt") or [1.0, 0.0, 0.0]
+            la3 = (float(la[0]), float(la[1]), float(la[2]))
+        except (KeyError, IndexError, TypeError, ValueError):
+            return 400, {"ok": False, "error": "invalid_teleport_params"}
+        try:
+            return 200, region.teleport(handle, pos3, la3)
+        except Exception as exc:  # noqa: BLE001
+            return 502, {"ok": False, "error": type(exc).__name__}
+
+    def handle_teleport_home(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = str(payload.get("webSession") or "")
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "not_in_region"}
+        try:
+            return 200, rs.teleport_home()
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+
+    def handle_teleport_lure(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = str(payload.get("webSession") or "")
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "not_in_region"}
+        lure_id = str(payload.get("lureId") or "").strip()
+        if not lure_id:
+            return 400, {"ok": False, "error": "missing_lure_id"}
+        try:
+            return 200, rs.accept_teleport_lure(lure_id)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+
+    def handle_teleport_slurl(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = str(payload.get("webSession") or "")
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "not_in_region"}
+        slurl = str(payload.get("slurl") or "").strip()
+        if not slurl:
+            return 400, {"ok": False, "error": "missing_slurl"}
+        try:
+            return 200, rs.teleport_slurl(slurl)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except LookupError as exc:
+            return 404, {"ok": False, "error": str(exc)}
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+
+    def handle_money_balance(self, token: str, params: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        if not token:
+            return 400, {"ok": False, "error": "missing_session"}
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "region_not_entered"}
+        p = params or {}
+        refresh = str(p.get("refresh", "0")).lower() in ("1", "true", "yes")
+        return 200, rs.get_money_balance(refresh=refresh)
+
+    def handle_inventory_tree(self, token: str) -> tuple[int, dict[str, Any]]:
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is not None:
+            return 200, rs.get_inventory_tree()
+        from .sl_inventory import build_inventory_tree
+        tree = build_inventory_tree(rec.get("inventory_root"), rec.get("inventory_skeleton"))
+        tree["capsAvailable"] = False
+        tree["ok"] = True
+        tree["source"] = "sl_login_only"
+        return 200, tree
+
+    def handle_inventory_folder(self, token: str, params: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "not_in_region"}
+        qparams = params or {}
+        folder_id = str(qparams.get("folderId") or "").strip()
+        if not folder_id:
+            return 400, {"ok": False, "error": "missing_folder_id"}
+        refresh = str(qparams.get("refresh") or "").lower() in ("1", "true", "yes")
+        try:
+            return 200, rs.get_inventory_folder(folder_id, force_refresh=refresh)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+        except RuntimeError as exc:
+            return 502, {"ok": False, "error": str(exc)}
+
+    def handle_social_friends(self, token: str) -> tuple[int, dict[str, Any]]:
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is not None:
+            return 200, rs.get_social_friends()
+        from .sl_social import build_friends_snapshot
+        snap = build_friends_snapshot(rec.get("buddy_list"), set())
+        snap["ok"] = True
+        return 200, snap
+
+    def handle_media_parcel(self, token: str, params: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "not_in_region"}
+        qparams = params or {}
+        refresh = str(qparams.get("refresh") or "").lower() in ("1", "true", "yes")
+        return 200, rs.get_parcel_media(refresh=refresh)
+
+    def handle_pay_price(self, token: str, params: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        if not token:
+            return 400, {"ok": False, "error": "missing_session"}
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "region_not_entered"}
+        p = params or {}
+        object_id = str(p.get("objectId", "") or "").strip()
+        refresh = str(p.get("refresh", "0")).lower() in ("1", "true", "yes")
+        try:
+            return 200, rs.get_pay_price(object_id, refresh=refresh)
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def handle_pay_prepare(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = str(payload.get("webSession", "") or "").strip()
+        if not token:
+            return 400, {"ok": False, "error": "missing_session"}
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "region_not_entered"}
+        dest_id = str(payload.get("destId", "") or "").strip()
+        amount = payload.get("amount")
+        is_object = bool(payload.get("isObject", True))
+        description = str(payload.get("description", "") or "")
+        try:
+            res = rs.prepare_pay(dest_id, amount, is_object=is_object, description=description)
+            return 200, res
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def handle_pay_confirm(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = str(payload.get("webSession", "") or "").strip()
+        if not token:
+            return 400, {"ok": False, "error": "missing_session"}
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "region_not_entered"}
+        confirm_token = str(payload.get("confirmToken", "") or "").strip()
+        dest_id = str(payload.get("destId", "") or "").strip()
+        amount = payload.get("amount")
+        is_object = bool(payload.get("isObject", True))
+        description = str(payload.get("description", "") or "")
+        try:
+            res = rs.confirm_pay(confirm_token, dest_id, amount, is_object=is_object, description=description)
+            return 200, res
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def handle_dialog_reply(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = str(payload.get("webSession", "") or "").strip()
+        if not token:
+            return 400, {"ok": False, "error": "missing_session"}
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "region_not_entered"}
+        try:
+            res = rs.reply_script_dialog(
+                str(payload.get("objectId", "") or ""),
+                int(payload.get("chatChannel", 0)),
+                int(payload.get("buttonIndex", 0)),
+                str(payload.get("buttonLabel", "") or ""),
+                dialog_id=payload.get("dialogId"),
+            )
+            return 200, res
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+        except (TypeError, ValueError) as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def handle_im(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = str(payload.get("webSession", "") or "").strip()
+        if not token:
+            return 400, {"ok": False, "error": "missing_session"}
+        rec = self.sessions.get(token)
+        if not rec:
+            return 404, {"ok": False, "error": "unknown_session"}
+        rs = rec.get("region_session")
+        if rs is None:
+            return 409, {"ok": False, "error": "region_not_entered"}
+        try:
+            res = rs.send_im(
+                str(payload.get("toAgentId", "") or ""),
+                str(payload.get("message", "") or ""),
+                im_session_id=payload.get("imSessionId") or None,
+                dialog=int(payload.get("dialog", 0)),
+            )
+            return 200, res
+        except RuntimeError as exc:
+            return 409, {"ok": False, "error": str(exc)}
+        except (TypeError, ValueError) as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def handle_control(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        token = payload.get("webSession") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token:
+            return 400, {"ok": False, "error": "webSession_required"}
+        session = self.sessions.get(token)
+        if not session:
+            return 404, {"ok": False, "error": "unknown_session"}
+        region: RegionSession | None = session.get("region_session")
+        if region is None or not region.public_state().get("connected"):
+            return 409, {"ok": False, "error": "not_in_region"}
+        try:
+            flags = int(payload.get("controlFlags", 0))
+            yaw = float(payload["yaw"]) if payload.get("yaw") is not None else None
+            pitch = float(payload["pitch"]) if payload.get("pitch") is not None else None
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "error": "invalid_control_params"}
+        try:
+            return 200, region.set_control(flags, yaw=yaw, pitch=pitch)
+        except Exception as exc:  # noqa: BLE001
+            return 502, {"ok": False, "error": type(exc).__name__}
 
     def handle_logout(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         token = payload.get("webSession") if isinstance(payload, dict) else None
@@ -284,16 +717,50 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "grids": ["agni", "aditi"], "sessions": gw.sessions.count(),
             })
             return
-        if path in ("/sl/session/status", "/sl/region/status"):
+        if path in ("/sl/session/status", "/sl/region/status", "/sl/world/snapshot", "/sl/world/terrain", "/sl/texture", "/sl/mesh", "/sl/money/balance", "/sl/pay/price", "/sl/inventory/tree", "/sl/inventory/folder", "/sl/social/friends", "/sl/media/parcel"):
             query = self.path.split("?", 1)[1] if "?" in self.path else ""
-            token = ""
+            qparams: dict[str, str] = {}
             for pair in query.split("&"):
-                if pair.startswith("webSession="):
-                    token = pair.split("=", 1)[1]
+                if "=" in pair:
+                    k, v = pair.split("=", 1)
+                    qparams[k] = v
+            token = qparams.get("webSession", "")
+            if path == "/sl/texture":
+                code, body, extra_hdrs = gw.handle_texture(token, qparams)
+                if isinstance(body, (bytes, bytearray)):
+                    self.send_response(code)
+                    self.send_header("Content-Type", "image/webp")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "public, max-age=300")
+                    for hk, hv in extra_hdrs.items():
+                        self.send_header(hk, hv)
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self._send_json(code, body)
+                return
             if path == "/sl/session/status":
                 code, obj = gw.handle_session_status(token)
-            else:
+            elif path == "/sl/region/status":
                 code, obj = gw.handle_region_status(token)
+            elif path == "/sl/world/terrain":
+                code, obj = gw.handle_world_terrain(token, qparams)
+            elif path == "/sl/mesh":
+                code, obj = gw.handle_mesh(token, qparams)
+            elif path == "/sl/money/balance":
+                code, obj = gw.handle_money_balance(token, qparams)
+            elif path == "/sl/pay/price":
+                code, obj = gw.handle_pay_price(token, qparams)
+            elif path == "/sl/inventory/tree":
+                code, obj = gw.handle_inventory_tree(token)
+            elif path == "/sl/inventory/folder":
+                code, obj = gw.handle_inventory_folder(token, qparams)
+            elif path == "/sl/social/friends":
+                code, obj = gw.handle_social_friends(token)
+            elif path == "/sl/media/parcel":
+                code, obj = gw.handle_media_parcel(token, qparams)
+            else:
+                code, obj = gw.handle_world_snapshot(token, qparams)
             self._send_json(code, obj)
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
@@ -301,7 +768,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
         gw: LoginGateway = self.server.gateway  # type: ignore[attr-defined]
-        if path not in ("/sl/login", "/sl/logout", "/sl/enter"):
+        if path not in ("/sl/login", "/sl/logout", "/sl/enter", "/sl/chat", "/sl/control", "/sl/touch", "/sl/sit", "/sl/teleport", "/sl/teleport/lure", "/sl/teleport/slurl", "/sl/teleport/home", "/sl/pay/prepare", "/sl/pay", "/sl/dialog/reply", "/sl/im"):
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
         code, payload = self._read_json()
@@ -312,6 +779,30 @@ class GatewayHandler(BaseHTTPRequestHandler):
             code, obj = gw.handle_login(payload)
         elif path == "/sl/enter":
             code, obj = gw.handle_enter(payload)
+        elif path == "/sl/chat":
+            code, obj = gw.handle_chat(payload)
+        elif path == "/sl/control":
+            code, obj = gw.handle_control(payload)
+        elif path == "/sl/touch":
+            code, obj = gw.handle_touch(payload)
+        elif path == "/sl/sit":
+            code, obj = gw.handle_sit(payload)
+        elif path == "/sl/teleport":
+            code, obj = gw.handle_teleport(payload)
+        elif path == "/sl/teleport/lure":
+            code, obj = gw.handle_teleport_lure(payload)
+        elif path == "/sl/teleport/slurl":
+            code, obj = gw.handle_teleport_slurl(payload)
+        elif path == "/sl/teleport/home":
+            code, obj = gw.handle_teleport_home(payload)
+        elif path == "/sl/pay/prepare":
+            code, obj = gw.handle_pay_prepare(payload)
+        elif path == "/sl/pay":
+            code, obj = gw.handle_pay_confirm(payload)
+        elif path == "/sl/dialog/reply":
+            code, obj = gw.handle_dialog_reply(payload)
+        elif path == "/sl/im":
+            code, obj = gw.handle_im(payload)
         else:
             code, obj = gw.handle_logout(payload)
         self._send_json(code, obj)

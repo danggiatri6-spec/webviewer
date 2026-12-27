@@ -4,6 +4,8 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { enforceBackfaceCulling } from './backface_cull.js';
+import { withAssetToken } from './pixels.js';
 
 export async function buildModels(sceneDesc, onModelError) {
   const group = new THREE.Group();
@@ -15,7 +17,7 @@ export async function buildModels(sceneDesc, onModelError) {
 
   for (const spec of models) {
     try {
-      const gltf = await loader.loadAsync(`${assetBase}${spec.asset}`);
+      const gltf = await loader.loadAsync(withAssetToken(`${assetBase}${spec.asset}`));
       const root = gltf.scene;
       root.name = spec.id;
       root.userData.entityId = spec.id;
@@ -30,6 +32,7 @@ export async function buildModels(sceneDesc, onModelError) {
           for (const m of mats) {
             m.metalness = Math.min(m.metalness ?? 0, 0.1);
             m.roughness = Math.max(m.roughness ?? 0.8, 0.6);
+            enforceBackfaceCulling(m, { frontSide: THREE.FrontSide, backSide: THREE.BackSide });
           }
         }
       });

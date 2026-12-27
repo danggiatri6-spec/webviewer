@@ -646,7 +646,19 @@ Host::HttpResponse Host::routeHttp(const HttpRequest& req)
     const bool isSlApiPath = startsWith(req.path, "/sl-api/");
     const bool isSlPostPath = req.path == "/sl-api/sl/login" ||
                               req.path == "/sl-api/sl/enter" ||
-                              req.path == "/sl-api/sl/logout";
+                              req.path == "/sl-api/sl/logout" ||
+                              req.path == "/sl-api/sl/chat" ||
+                              req.path == "/sl-api/sl/control" ||
+                              req.path == "/sl-api/sl/touch" ||
+                              req.path == "/sl-api/sl/sit" ||
+                              req.path == "/sl-api/sl/teleport" ||
+                              req.path == "/sl-api/sl/teleport/lure" ||
+                              req.path == "/sl-api/sl/teleport/slurl" ||
+                              req.path == "/sl-api/sl/teleport/home" ||
+                              req.path == "/sl-api/sl/pay/prepare" ||
+                              req.path == "/sl-api/sl/pay" ||
+                              req.path == "/sl-api/sl/dialog/reply" ||
+                              req.path == "/sl-api/sl/im";
     if (req.method != "GET" && req.method != "HEAD" &&
         !(req.method == "POST" && (isExtensionsPath || isExtProxyPath || isTakeoverPath || isSlPostPath))) {
         return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only (only /api/extensions/*, /ext/*, /api/session/takeover and /sl-api/sl/{login,enter,logout} accept POST)\"}");
@@ -845,8 +857,8 @@ Host::HttpResponse Host::proxySlGateway(const HttpRequest& req)
         return jsonResponse(503, "{\"error\":\"sl_gateway_disabled\",\"message\":\"Second Life login gateway proxy is disabled\"}");
     }
     // Only the gateway's documented API surface is reachable.
-    static const char* kGetPaths[] = {"/health", "/sl/session/status", "/sl/region/status"};
-    static const char* kPostPaths[] = {"/sl/login", "/sl/enter", "/sl/logout"};
+    static const char* kGetPaths[] = {"/health", "/sl/session/status", "/sl/region/status", "/sl/world/snapshot", "/sl/world/terrain", "/sl/texture", "/sl/mesh", "/sl/money/balance", "/sl/pay/price", "/sl/inventory/tree", "/sl/inventory/folder", "/sl/social/friends", "/sl/media/parcel"};
+    static const char* kPostPaths[] = {"/sl/login", "/sl/enter", "/sl/logout", "/sl/chat", "/sl/control", "/sl/touch", "/sl/sit", "/sl/teleport", "/sl/teleport/lure", "/sl/teleport/slurl", "/sl/teleport/home", "/sl/pay/prepare", "/sl/pay", "/sl/dialog/reply", "/sl/im"};
     const std::string suffix = req.path.substr(std::strlen("/sl-api"));
     bool allowed = false;
     if (req.method == "GET" || req.method == "HEAD") {

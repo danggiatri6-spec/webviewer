@@ -17,6 +17,8 @@ import { Hud } from './ui/hud.js';
 import { ExtensionsPanel } from './extensions.js';
 import { NativeMenuBar } from './ui/native_menu.js';
 import { SlLoginPanel } from './sl_login.js';
+import { SlWorldOverlay } from './sl_world.js';
+import { SlMinimap } from './ui/sl_minimap.js';
 import { AppDock } from './ui/app_dock.js';
 
 const hud = new Hud();
@@ -109,9 +111,25 @@ async function boot() {
     token: TOKEN,
     standalone,
     copilotContext: {
-      chat: () => recentChat.slice(-60),
+      chat: () => {
+        const slCtx = slLogin?.getCopilotContext?.();
+        if (slCtx && Array.isArray(slCtx.chats) && slCtx.chats.length > 0) {
+          return slCtx.chats.slice(-60);
+        }
+        return recentChat.slice(-60);
+      },
       player: () => ({ pos: lastState ? lastState.pos : [0, 0, 0], yaw: lastState ? lastState.yaw : 0 }),
       interactions: () => ({ touchables, seats, payTargets }),
+      slWorld: () => slLogin?.getCopilotContext?.() || null,
+    },
+    slBridge: {
+      isConnected: () => !!slLogin?.isRegionConnected?.(),
+      isLoggedIn: () => !!slLogin?.webSession,
+      fetchInventoryTree: () => slLogin?.fetchInventoryTree?.(),
+      fetchInventoryFolder: (fid, refresh) => slLogin?.fetchInventoryFolder?.(fid, refresh),
+      fetchSocialFriends: () => slLogin?.fetchSocialFriends?.(),
+      fetchParcelMedia: (refresh) => slLogin?.fetchParcelMedia?.(refresh),
+      openImForAgent: (id, name) => { extensions.setOpen(false); slLogin?.openImForAgent?.(id, name); },
     },
     onToast: (m) => hud.toast(m),
     onChange: (data) => hud.setExtCount(data),
@@ -130,11 +148,69 @@ async function boot() {
       }
     },
   });
+  let slWorldOverlay = null;
+  const slMinimap = new SlMinimap({
+    onPickCoords: (x, y) => {
+      if (slLogin?.tpX) slLogin.tpX.value = String(x);
+      if (slLogin?.tpY) slLogin.tpY.value = String(y);
+      hud.toast(`已选小地图坐标 (${x}, ${y})，打开 SL 面板点击传送即可前往`, 2600);
+    },
+  });
   slLogin = new SlLoginPanel({
     apiFetch: (path, opts = {}) => fetch(`/sl-api${path}`, {
       cache: 'no-store', ...opts, headers: { ...authHeaders(), ...(opts.headers || {}) },
     }),
     onToast: (m) => hud.toast(m),
+    onPocketInfo: (text) => { if (pocketMode) hud.setPocketInfo(text); },
+    onWorldSnapshot: (snap) => {
+      if (!slWorldOverlay && world?.scene) {
+        slWorldOverlay = new SlWorldOverlay(world.scene, {
+          fetchTextureBlob: (id, tier) => slLogin.fetchTextureBlob(id, tier),
+          fetchMeshJson: (id, tier) => slLogin.fetchMeshJson(id, tier),
+        });
+        if (world.quality?.lowEnd) slWorldOverlay.setProxyThreshold(48);
+        world.addTickCallback((t) => slWorldOverlay.updateAnimations(t));
+      }
+      if (slWorldOverlay) slWorldOverlay.applySnapshot(snap, world?.current || { x: 0, y: 0, z: 2 });
+      slMinimap.setVisible(!!slWorldOverlay?.isVisible?.());
+      slMinimap.update(snap, lastState?.yaw || 0);
+    },
+    onTerrainSnapshot: (snap) => {
+      if (!slWorldOverlay && world?.scene) {
+        slWorldOverlay = new SlWorldOverlay(world.scene, {
+          fetchTextureBlob: (id, tier) => slLogin.fetchTextureBlob(id, tier),
+          fetchMeshJson: (id, tier) => slLogin.fetchMeshJson(id, tier),
+        });
+        if (world.quality?.lowEnd) slWorldOverlay.setProxyThreshold(48);
+        world.addTickCallback((t) => slWorldOverlay.updateAnimations(t));
+      }
+      if (slWorldOverlay) slWorldOverlay.applyTerrain(snap, world?.current || { x: 0, y: 0, z: 2 });
+    },
+    onSyncChange: (active) => {
+      if (!slWorldOverlay && active && world?.scene) {
+        slWorldOverlay = new SlWorldOverlay(world.scene, {
+          fetchTextureBlob: (id, tier) => slLogin.fetchTextureBlob(id, tier),
+          fetchMeshJson: (id, tier) => slLogin.fetchMeshJson(id, tier),
+        });
+      }
+      if (slWorldOverlay) {
+        slWorldOverlay.setVisible(active);
+        if (!active) slWorldOverlay.clear();
+      }
+      if (active && typeof slLogin?.moneyBalance === 'number') {
+        hud.setWallet({ currency: 'L$', balance: slLogin.moneyBalance });
+      } else if (!active) {
+        hud.setWallet(wallet);
+      }
+      if (active) hud.toast('已开启 SL 实景 3D 叠加渲染', 2000);
+    },
+    onBalanceChange: (bal) => {
+      if (slLogin?.isLiveSyncActive() && typeof bal === 'number' && Number.isFinite(bal)) {
+        hud.setWallet({ currency: 'L$', balance: bal });
+      } else if (bal == null) {
+        hud.setWallet(wallet);
+      }
+    },
     onOpenChange: (open) => {
       document.getElementById('btnSlLogin')?.classList.toggle('active', open);
       if (open) {
@@ -296,9 +372,43 @@ async function boot() {
     }
   }
 
-  // ---- Pay modal ----
+  // ---- Pay modal (sandbox + real SL two-step confirmation) ----
+  let slPayArmed = null; // { confirmToken, destId, amount, isObject }
+  let slPayBusy = false;
+
+  function disarmRealSlPay() {
+    slPayArmed = null;
+    payConfirm.classList.remove('pay-armed');
+    payConfirm.textContent = payTarget?.isRealSl ? '校验并准备付款' : '确认付款';
+  }
+
+  function renderPayPresets(presets, currency = 'L$') {
+    payPresets.textContent = '';
+    for (const amount of presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = `${currency}${amount}`;
+      btn.dataset.amount = String(amount);
+      btn.addEventListener('click', () => {
+        payAmount.value = String(amount);
+        for (const b of payPresets.children) b.classList.toggle('active', b === btn);
+        if (payTarget?.isRealSl) disarmRealSlPay();
+      });
+      payPresets.appendChild(btn);
+    }
+    payPresets.firstElementChild?.classList.add('active');
+    if (presets.length > 0) payAmount.value = String(presets[0]);
+  }
+
   function closePayModal() {
     payTarget = null;
+    slPayArmed = null;
+    slPayBusy = false;
+    payConfirm.disabled = false;
+    payConfirm.classList.remove('pay-armed');
+    payConfirm.textContent = '确认付款';
+    payDesc.classList.remove('sl-real-pay-warn');
+    payAmount.disabled = false;
     payModal.classList.add('hidden');
     payAmount.blur();
     refreshInputEnabled();
@@ -307,31 +417,34 @@ async function boot() {
 
   function openPayModal(target) {
     payTarget = target;
+    slPayArmed = null;
+    slPayBusy = false;
+    payConfirm.disabled = false;
+    payConfirm.classList.remove('pay-armed');
     payError.classList.add('hidden');
     payError.textContent = '';
-    payTitle.textContent = `付款给「${target.label}」`;
-    payDesc.textContent = `当前余额 ${wallet.balance} ${wallet.currency} · 沙盒货币，仅本地模拟，不涉及真实支付。`;
-    payPresets.textContent = '';
-    const presets = target.presets || [5, 10, 25];
-    for (const amount of presets) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = `${wallet.currency}${amount}`;
-      btn.dataset.amount = String(amount);
-      btn.addEventListener('click', () => {
-        payAmount.value = String(amount);
-        for (const b of payPresets.children) b.classList.toggle('active', b === btn);
-      });
-      payPresets.appendChild(btn);
+    payAmount.disabled = target.allowCustom === false;
+    if (target.isRealSl) {
+      const balText = typeof slLogin?.moneyBalance === 'number' ? `L$ ${slLogin.moneyBalance}` : '查询中';
+      payTitle.textContent = `真实 SL 付款给「${target.label}」`;
+      payDesc.textContent = `⚠️ 真实 Second Life L$ 转账（当前余额 ${balText}）· 需点击两次确认以防误付。`;
+      payDesc.classList.add('sl-real-pay-warn');
+      payConfirm.textContent = '校验并准备付款';
+      renderPayPresets(target.presets || [1, 5, 10, 20], 'L$');
+      payAmount.max = String(target.maxAmount || 10000);
+    } else {
+      payTitle.textContent = `付款给「${target.label}」`;
+      payDesc.textContent = `当前余额 ${wallet.balance} ${wallet.currency} · 沙盒货币，仅本地模拟，不涉及真实支付。`;
+      payDesc.classList.remove('sl-real-pay-warn');
+      payConfirm.textContent = '确认付款';
+      renderPayPresets(target.presets || [5, 10, 25], wallet.currency);
+      payAmount.max = String(target.maxAmount || 100000);
     }
-    payPresets.firstElementChild?.classList.add('active');
-    payAmount.value = String(presets[0] || 5);
-    payAmount.max = String(target.maxAmount || 100000);
     payModal.classList.remove('hidden');
     if (document.pointerLockElement) document.exitPointerLock();
     input.setEnabled(false);
     hud.setHint('');
-    payAmount.focus();
+    if (!payAmount.disabled) payAmount.focus();
   }
 
   payCancel.addEventListener('click', closePayModal);
@@ -359,6 +472,37 @@ async function boot() {
     if (pocketMode) exitPocket();
     else if (!extensions.isOpen) enterPocket(false);
   });
+  const btnCameraMode = document.getElementById('btnCameraMode');
+  function syncCameraModeLabel() {
+    if (!btnCameraMode || !world) return;
+    const is3p = world.getCameraMode() === 'third';
+    btnCameraMode.textContent = is3p
+      ? '当前：第三人称（弹簧臂防白墙）· 点击切回第一人称 (V)'
+      : '切换第三人称视角（弹簧臂防白墙遮挡 · 快捷键 V）';
+  }
+  btnCameraMode?.addEventListener('click', () => {
+    if (!world) return;
+    const m = world.toggleCameraMode();
+    syncCameraModeLabel();
+    hud.toast(m === 'third' ? '已切换第三人称（弹簧臂防白墙遮挡）' : '已切换第一人称视角', 1600);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyV' || e.repeat || e.altKey || e.ctrlKey || e.metaKey || !started || chatOpen || payTarget || slLogin?.isOpen() || appDock?.isDrawerOpen() || extensions.isOpen) return;
+    const typingV = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
+    if (typingV) return;
+    e.preventDefault();
+    const m = world.toggleCameraMode();
+    syncCameraModeLabel();
+    hud.toast(m === 'third' ? '第三人称视角（弹簧臂防白墙）' : '第一人称视角', 1500);
+  });
+  canvas.addEventListener('wheel', (e) => {
+    if (!started || uiBusy() || pocketMode || !canControl()) return;
+    e.preventDefault();
+    const step = Math.sign(e.deltaY) * 0.45;
+    world.adjustCameraDistance(step);
+    syncCameraModeLabel();
+  }, { passive: false });
+
   document.addEventListener('keydown', (e) => {
     if (e.code !== 'KeyG' || e.repeat || !started || chatOpen || payTarget || slLogin?.isOpen() || appDock?.isDrawerOpen()) return;
     const typing = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
@@ -370,6 +514,7 @@ async function boot() {
   });
   payAmount.addEventListener('input', () => {
     for (const b of payPresets.children) b.classList.toggle('active', b.dataset.amount === payAmount.value);
+    if (payTarget?.isRealSl && slPayArmed) disarmRealSlPay();
   });
   payAmount.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -395,9 +540,13 @@ async function boot() {
     hud.setPromptVisible(false);
     hud.setFps(0);
     hud.setPocket(true, pocketAuto);
-    hud.setPocketInfo(net && net.handshaken
-      ? '连接保持 · 聊天与地块音频继续 · 点一下恢复 3D 画面'
-      : '正在重连 Host · 点一下恢复 3D 画面');
+    slLogin?.setPocketMode?.(true);
+    const slOn = !!slLogin?.isRegionConnected?.();
+    hud.setPocketInfo(slOn
+      ? 'SL 挂机保活 · 3D 轮询已暂停（8s 聊天/私聊保活）· 点一下恢复'
+      : (net && net.handshaken
+        ? '连接保持 · 聊天与地块音频继续 · 点一下恢复 3D 画面'
+        : '正在重连 Host · 点一下恢复 3D 画面'));
   }
 
   function exitPocket() {
@@ -406,6 +555,7 @@ async function boot() {
     pocketAuto = false;
     world.resetClock();
     hud.setPocket(false);
+    slLogin?.setPocketMode?.(false);
     startRenderLoop();
     refreshInputEnabled();
     if (ready && started && canControl() && !input.isTouch && !uiBusy()) input.requestPointerLock();
@@ -512,6 +662,13 @@ async function boot() {
   }
 
   function doTouch() {
+    if (slLogin?.isLiveSyncActive() && slWorldOverlay && world?.camera) {
+      const slHit = slWorldOverlay.pickCenter(world.camera);
+      if (slHit) {
+        slLogin.touchSlObject(slHit.localId, slHit.name);
+        return;
+      }
+    }
     if (!net.handshaken || !lastState) return;
     const picked = world.pickCenter();
     if (picked && touchableById.has(picked)) net.send({ type: 'touch', entity: picked });
@@ -519,6 +676,16 @@ async function boot() {
   }
 
   function doSitToggle() {
+    if (slLogin?.isLiveSyncActive() && slWorldOverlay && world?.camera) {
+      const slHit = slWorldOverlay.pickCenter(world.camera);
+      if (slHit && slHit.fullId) {
+        slLogin.sitOrStandSlObject(slHit.fullId, slHit.name);
+        return;
+      }
+      if (lastState?.seated) {
+        slLogin.sitOrStandSlObject('');
+      }
+    }
     if (!net.handshaken || !lastState) return;
     if (lastState.sitting) {
       net.send({ type: 'stand' });
@@ -529,6 +696,34 @@ async function boot() {
   }
 
   function doPay() {
+    if (slLogin?.isLiveSyncActive() && slWorldOverlay && world?.camera) {
+      const slHit = slWorldOverlay.pickCenter(world.camera);
+      if (slHit && slHit.fullId) {
+        const slTarget = {
+          isRealSl: true,
+          destId: slHit.fullId,
+          isObject: !slHit.isAvatar,
+          label: slHit.name || (slHit.isAvatar ? `化身 ${slHit.fullId.slice(0, 8)}` : `物体 #${slHit.localId}`),
+          presets: [1, 5, 10, 20],
+          maxAmount: 10000,
+          allowCustom: true,
+        };
+        openPayModal(slTarget);
+        if (slTarget.isObject) {
+          slLogin.getPayPrice(slHit.fullId).then((info) => {
+            if (!info || !payTarget || !payTarget.isRealSl || payTarget.destId !== slHit.fullId) return;
+            if (Array.isArray(info.presets) && info.presets.length > 0) {
+              renderPayPresets(info.presets, 'L$');
+            }
+            if (info.allowCustom === false) {
+              payTarget.allowCustom = false;
+              payAmount.disabled = true;
+            }
+          });
+        }
+        return;
+      }
+    }
     if (!net.handshaken || !lastState) return;
     const picked = world.pickCenter();
     let target = picked ? payByEntity.get(picked) : null;
@@ -540,8 +735,8 @@ async function boot() {
     openPayModal(target);
   }
 
-  payConfirm.addEventListener('click', () => {
-    if (!payTarget) return;
+  payConfirm.addEventListener('click', async () => {
+    if (!payTarget || slPayBusy) return;
     const amount = Number(payAmount.value);
     if (!Number.isInteger(amount) || amount < 1) {
       payError.textContent = '请输入正整数金额';
@@ -549,7 +744,56 @@ async function boot() {
       return;
     }
     payError.classList.add('hidden');
-    net.send({ type: 'pay', entity: payTarget.entity, amount });
+    if (!payTarget.isRealSl) {
+      net.send({ type: 'pay', entity: payTarget.entity, amount });
+      return;
+    }
+    // Real SL two-step confirmation gate
+    if (!slPayArmed || slPayArmed.destId !== payTarget.destId || slPayArmed.amount !== amount) {
+      slPayBusy = true;
+      payConfirm.disabled = true;
+      payConfirm.textContent = '校验中…';
+      const prep = await slLogin.preparePay(payTarget.destId, amount, {
+        isObject: payTarget.isObject,
+        description: payTarget.label || '',
+      });
+      slPayBusy = false;
+      payConfirm.disabled = false;
+      if (!payTarget || !payTarget.isRealSl) return;
+      if (!prep || !prep.ok) {
+        payError.textContent = slLogin._errorFor(prep);
+        payError.classList.remove('hidden');
+        disarmRealSlPay();
+        return;
+      }
+      slPayArmed = {
+        confirmToken: prep.confirmToken,
+        destId: payTarget.destId,
+        amount,
+        isObject: payTarget.isObject,
+      };
+      payConfirm.classList.add('pay-armed');
+      payConfirm.textContent = `再次点击确认支付 L$${amount}`;
+      return;
+    }
+    slPayBusy = true;
+    payConfirm.disabled = true;
+    payConfirm.textContent = '正在转账…';
+    const res = await slLogin.confirmPay(slPayArmed.confirmToken, slPayArmed.destId, slPayArmed.amount, {
+      isObject: slPayArmed.isObject,
+      description: payTarget.label || '',
+    });
+    slPayBusy = false;
+    payConfirm.disabled = false;
+    if (!res || !res.ok) {
+      payError.textContent = slLogin._errorFor(res);
+      payError.classList.remove('hidden');
+      disarmRealSlPay();
+      return;
+    }
+    const label = payTarget?.label || '';
+    closePayModal();
+    hud.toast(`已向 SL「${label}」支付 L$${amount}`, 2800);
   });
 
   // ---- Native SL/Firestorm menu (reused from sl-hybrid-viewer XUI) ----
@@ -956,7 +1200,38 @@ async function boot() {
     slState: () => document.body.dataset.slState || 'logged_out',
     slPanelOpen: () => !!slLogin?.isOpen(),
     appDrawer: () => appDock?.state() || { visible: false, open: false, items: [] },
+    immersiveFp: () => world?.immersiveFp || null,
   };
+  // Wire Immersive First-Person anti-motion-sickness controls
+  {
+    const fpEnable = document.getElementById('fpEnable');
+    const fpIntensity = document.getElementById('fpIntensity');
+    const fpOffset = document.getElementById('fpOffset');
+    const fpIntensityVal = document.getElementById('fpIntensityVal');
+    const fpOffsetVal = document.getElementById('fpOffsetVal');
+    const applyFp = () => {
+      if (!world?.immersiveFp) return;
+      const enabled = !!fpEnable?.checked;
+      const intensity = Number(fpIntensity?.value ?? 50) / 100;
+      const forwardOffsetM = Number(fpOffset?.value ?? 5) / 100;
+      if (fpIntensityVal) fpIntensityVal.textContent = `${Math.round(intensity * 100)}%`;
+      if (fpOffsetVal) fpOffsetVal.textContent = `${Math.round(forwardOffsetM * 100)} cm`;
+      world.immersiveFp.configure({ enabled, intensity, forwardOffsetM });
+      try { localStorage.setItem('wv_immersive_fp_v1', JSON.stringify({ enabled, intensity, forwardOffsetM })); } catch (_) {}
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem('wv_immersive_fp_v1') || 'null');
+      if (saved && typeof saved === 'object') {
+        if (fpEnable) fpEnable.checked = !!saved.enabled;
+        if (fpIntensity && Number.isFinite(saved.intensity)) fpIntensity.value = String(Math.round(saved.intensity * 100));
+        if (fpOffset && Number.isFinite(saved.forwardOffsetM)) fpOffset.value = String(Math.round(saved.forwardOffsetM * 100));
+      }
+    } catch (_) {}
+    fpEnable?.addEventListener('change', applyFp);
+    fpIntensity?.addEventListener('input', applyFp);
+    fpOffset?.addEventListener('input', applyFp);
+    applyFp();
+  }
   startRenderLoop();
 
   // ---- Authoritative input loop ----
@@ -967,6 +1242,17 @@ async function boot() {
     if (!uiBusy() && canControl()) {
       const intent = input.sample(!!lastState?.flying);
       net.send({ type: 'input', ...intent });
+      if (slLogin?.isLiveSyncActive()) {
+        let flags = 0;
+        if (intent.forward > 0.2) flags |= 0x01;       // AGENT_CONTROL_AT_POS
+        else if (intent.forward < -0.2) flags |= 0x02; // AGENT_CONTROL_AT_NEG
+        if (intent.strafe < -0.2) flags |= 0x04;       // AGENT_CONTROL_LEFT_POS
+        else if (intent.strafe > 0.2) flags |= 0x08;   // AGENT_CONTROL_LEFT_NEG
+        if (intent.jump || intent.vertical > 0.2) flags |= 0x10; // AGENT_CONTROL_UP_POS
+        else if (intent.vertical < -0.2) flags |= 0x20;          // AGENT_CONTROL_UP_NEG
+        if (intent.run && flags) flags |= 0x400;       // AGENT_CONTROL_FAST_AT
+        slLogin.sendControl(flags, intent.yaw, intent.pitch);
+      }
       const act = input.takeActions();
       if (act.touch) doTouch();
       if (act.sit) doSitToggle();

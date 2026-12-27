@@ -171,10 +171,57 @@
         <span class="k">区域电路</span><span id="slCircuit" class="v" data-field="circuit">—</span>
         <span class="k">CAPS</span><span id="slCaps" class="v" data-field="caps">—</span>
         <span class="k">数据包</span><span id="slPackets" class="v" data-field="packets">—</span>
+        <span class="k">世界对象</span><span id="slWorldStats" class="v" data-field="world">—</span>
+        <span class="k">L$ 余额</span><span id="slBalance" class="v" data-field="balance">—</span>
       </div>
-      <div class="sl-note">凭据只提交给本机 SL 网关，不写入浏览器存储；会话令牌仅保存在当前页面内存，刷新即失效。当前阶段验证真实 SL 登录与区域入区（UDP 握手 / CAPS）；地形、对象与贴图渲染尚未接入。</div>
+      <div id="slLiveControls" class="sl-live hidden">
+        <div class="sl-live-toggles">
+          <label class="sl-check"><input id="slSyncWorld" type="checkbox" /> 同步 SL 实景到 3D 画面</label>
+          <label class="sl-check"><input id="slAdblock" type="checkbox" checked /> Host 3D 降噪 (AdBlock)</label>
+        </div>
+        <form id="slChatForm" class="sl-chat-form" autocomplete="off">
+          <input id="slChatInput" type="text" maxlength="240" placeholder="发送真实 SL 公屏聊天…" />
+          <button id="slChatSend" type="submit">发送</button>
+        </form>
+        <form id="slTpForm" class="sl-tp-form" autocomplete="off">
+          <input id="slTpX" type="number" min="0" max="255" step="1" value="128" aria-label="X" title="目标 X" />
+          <input id="slTpY" type="number" min="0" max="255" step="1" value="128" aria-label="Y" title="目标 Y" />
+          <input id="slTpZ" type="number" min="0" max="4096" step="1" value="25" aria-label="Z" title="目标 Z" />
+          <button id="slTpBtn" type="submit">区内传送</button>
+        </form>
+        <div id="slNearbyAvatars" class="sl-nearby">附近头像：—</div>
+        <div id="slImList" class="sl-im-list"></div>
+        <form id="slImForm" class="sl-chat-form" autocomplete="off">
+          <input id="slImTarget" type="hidden" value="" />
+          <input id="slImSession" type="hidden" value="" />
+          <input id="slImInput" type="text" maxlength="240" placeholder="点击上方私聊选择对象，发送 1v1 IM…" />
+          <button id="slImSend" type="submit">私聊</button>
+        </form>
+      </div>
+      <details id="fpDetails" class="sl-fp-box">
+        <summary>沉浸式第一人称（防晕动症设置）</summary>
+        <div class="sl-fp-controls">
+          <button id="btnCameraMode" type="button" class="sl-cam-btn">切换第三人称视角（弹簧臂防白墙遮挡 · 快捷键 V）</button>
+          <label class="sl-check"><input id="fpEnable" type="checkbox" /> 启用沉浸第一人称（步态微晃 / 侧移倾斜 / 动态 FOV / 本地脚步声）</label>
+          <label class="sl-range"><span>晃动强度 <b id="fpIntensityVal">50%</b></span><input id="fpIntensity" type="range" min="0" max="100" value="50" /></label>
+          <label class="sl-range"><span>镜头前移 <b id="fpOffsetVal">5 cm</b></span><input id="fpOffset" type="range" min="0" max="10" value="5" /></label>
+        </div>
+      </details>
+      <div class="sl-note">凭据只提交给本机 SL 网关，不写入浏览器存储；会话令牌仅保存在当前页面内存，刷新即失效。已支持真实 SL 登录、区域入区（UDP/CAPS）、对象/头像解码、Host 3D 降噪、实景叠加与公屏聊天。</div>
     </div>
   </aside>
+
+  <!-- SL ScriptDialog blue-box menu modal -->
+  <div id="slDialogModal" class="modal hidden">
+    <div class="modal-card sl-dialog-card">
+      <h2 id="slDialogTitle">SL 物体菜单</h2>
+      <p id="slDialogMsg" class="modal-desc"></p>
+      <div id="slDialogButtons" class="sl-dialog-buttons"></div>
+      <div class="modal-actions">
+        <button id="slDialogIgnore" type="button">忽略</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Pay modal (sandbox currency, no real money) -->
   <div id="payModal" class="modal hidden">
@@ -189,6 +236,12 @@
         <button id="payConfirm" type="button" class="primary">确认付款</button>
       </div>
     </div>
+  </div>
+
+  <!-- SL Region 256m Minimap Radar (visible when synced to real SL region) -->
+  <div id="slMinimap" class="sl-minimap hidden" aria-label="SL 区域小地图">
+    <canvas id="slMinimapCanvas" width="116" height="116" title="点击地图选择传送坐标"></canvas>
+    <div id="slMinimapLabel" class="sl-minimap-label">SL Region</div>
   </div>
 
   <!-- Pocket Mode (standby): 3D render loop stopped, connection/chat kept alive -->
