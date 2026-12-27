@@ -621,9 +621,15 @@ bool Host::tokenAuthorized(const std::string& header_token, const std::string& q
 
 Host::HttpResponse Host::routeHttp(const HttpRequest& req)
 {
+    // Player mode stays read-only for core APIs; only the extension namespaces
+    // accept POST — /api/extensions/* for the module manager and /ext/<id>/* so
+    // a running sidecar can expose its own mutating endpoints (e.g. marketplace
+    // sandbox purchase). Everything else (/api/*, /assets/*) stays read-only.
     const bool isExtensionsPath = req.path == "/api/extensions" || startsWith(req.path, "/api/extensions/");
-    if (req.method != "GET" && req.method != "HEAD" && !(req.method == "POST" && isExtensionsPath)) {
-        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only (only /api/extensions/* accepts POST)\"}");
+    const bool isExtProxyPath = startsWith(req.path, "/ext/");
+    if (req.method != "GET" && req.method != "HEAD" &&
+        !(req.method == "POST" && (isExtensionsPath || isExtProxyPath))) {
+        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only (only /api/extensions/* and /ext/* accept POST)\"}");
     }
     if (startsWith(req.path, "/api/") || startsWith(req.path, "/assets/") || startsWith(req.path, "/ext/")) {
         const auto th = req.headers.find("x-webviewer-token");
