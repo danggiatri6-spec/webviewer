@@ -74,7 +74,8 @@ public:
     // Scan extensions_dir for extension directories. A missing directory is not
     // an error (zero extensions). Malformed manifests stay in the inventory as
     // state "invalid" so they show up in the manager UI.
-    bool init(const std::string& extensions_dir, const std::string& log_dir_override, std::string& out_error);
+    bool init(const std::string& extensions_dir, const std::string& log_dir_override,
+              const std::string& data_dir_override, std::string& out_error);
     void shutdown();
     void autostart();
     void poll();
@@ -97,6 +98,7 @@ public:
     json::Value statusJson(const std::string& id) const;
     const std::string& extensionsDir() const { return extensions_dir_; }
     const std::string& logDir() const { return log_dir_; }
+    const std::string& dataDir() const { return data_dir_; }
     size_t size() const { return exts_.size(); }
 
     static json::Value coreModulesJson();
@@ -116,6 +118,7 @@ private:
 
     std::string extensions_dir_;
     std::string log_dir_;
+    std::string data_dir_;
     std::vector<ExtensionStatus> exts_;
     std::map<std::string, size_t> index_;
     bool shutting_down_{false};

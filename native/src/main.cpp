@@ -42,6 +42,8 @@ void printUsage(const char* argv0)
         "                      (default: $WEBVIEWER_EXTENSIONS or <web-root>/../extensions if present; empty = none)\n"
         "  --no-extensions     disable the extension runtime entirely (core modules only)\n"
         "  --ext-log-dir <d>   where extension process logs go (default: $XDG_RUNTIME_DIR/webviewer-ext or /tmp)\n"
+        "  --ext-data-dir <d>  persistent extension data root, one subdir per extension id\n"
+        "                      (default: $XDG_DATA_HOME/webviewer/ext-data or ~/.local/share/webviewer/ext-data)\n"
         "  --verbose           log connection events to stderr\n"
         "  --help              show this help\n",
         argv0);
@@ -180,6 +182,8 @@ int main(int argc, char** argv)
             extensions_dir_explicit = true;
         } else if (arg == "--ext-log-dir") {
             opts.ext_log_dir = needValue("--ext-log-dir");
+        } else if (arg == "--ext-data-dir") {
+            opts.ext_data_dir = needValue("--ext-data-dir");
         } else if (arg == "--verbose") {
             opts.verbose = true;
         } else {

@@ -392,7 +392,7 @@ bool Host::start(const HostOptions& options, std::string& out_error)
     // Edge-extension-style optional modules: scan, validate, start autostart ones.
     if (!options_.extensions_dir.empty()) {
         std::string eerr;
-        if (!modules_.init(options_.extensions_dir, options_.ext_log_dir, eerr)) {
+        if (!modules_.init(options_.extensions_dir, options_.ext_log_dir, options_.ext_data_dir, eerr)) {
             std::fprintf(stderr, "[host] extensions unavailable (%s): continuing with core modules only\n", eerr.c_str());
         } else {
             modules_.autostart();

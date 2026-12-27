@@ -24,3 +24,10 @@ node_modules/
 playwright-report/
 test-results/
 .venv/
+
+# extension runtime data (SQLite databases created by extensions)
+.data/
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm

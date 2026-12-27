@@ -41,7 +41,8 @@ struct HostOptions {
     // Optional extensions directory (Edge-extension-style sidecar modules).
     // Empty = no extensions. Missing directory = zero extensions, not an error.
     std::string extensions_dir;
-    std::string ext_log_dir; // empty = $XDG_RUNTIME_DIR/webviewer-ext or /tmp/webviewer-ext-<uid>
+    std::string ext_log_dir;  // empty = $XDG_RUNTIME_DIR/webviewer-ext or /tmp/webviewer-ext-<uid>
+    std::string ext_data_dir; // empty = $XDG_DATA_HOME/webviewer/ext-data or ~/.local/share/webviewer/ext-data
 };
 
 class Host {

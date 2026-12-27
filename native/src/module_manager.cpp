@@ -483,7 +483,8 @@ bool ModuleManager::loadManifest(const std::string& dir, ExtensionStatus& out, s
     return true;
 }
 
-bool ModuleManager::init(const std::string& extensions_dir, const std::string& log_dir_override, std::string& out_error)
+bool ModuleManager::init(const std::string& extensions_dir, const std::string& log_dir_override,
+                         const std::string& data_dir_override, std::string& out_error)
 {
     extensions_dir_ = extensions_dir;
     exts_.clear();
@@ -510,6 +511,22 @@ bool ModuleManager::init(const std::string& extensions_dir, const std::string& l
     fs::create_directories(log_dir_, ec);
     if (ec || !fs::is_directory(log_dir_)) {
         out_error = "cannot create extension log directory: " + log_dir_;
+        return false;
+    }
+
+    // Persistent per-extension data root (each extension gets <data_dir>/<id>).
+    if (!data_dir_override.empty()) {
+        data_dir_ = data_dir_override;
+    } else if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg) {
+        data_dir_ = std::string(xdg) + "/webviewer/ext-data";
+    } else if (const char* home = std::getenv("HOME"); home && *home) {
+        data_dir_ = std::string(home) + "/.local/share/webviewer/ext-data";
+    } else {
+        data_dir_ = log_dir_ + "-data";
+    }
+    fs::create_directories(data_dir_, ec);
+    if (ec || !fs::is_directory(data_dir_)) {
+        out_error = "cannot create extension data directory: " + data_dir_;
         return false;
     }
 
@@ -706,12 +723,34 @@ bool ModuleManager::spawnLocked(ExtensionStatus& st, std::string& out_error)
     for (auto& s : argv_storage) argv.push_back(const_cast<char*>(s.c_str()));
     argv.push_back(nullptr);
 
+    // Per-extension persistent data directory (0700), created on demand.
+    std::error_code dec;
+    const fs::path data_path = fs::path(data_dir_) / m.id;
+    fs::create_directories(data_path, dec);
+    fs::permissions(data_path, fs::perms::owner_all, fs::perm_options::replace, dec);
+
+    // Shared SDK: extensions/_sdk on PYTHONPATH (if present) so every .py
+    // extension can `import wv_ext`.
+    std::string sdk_pythonpath;
+    bool has_sdk = false;
+    {
+        std::error_code sec;
+        const fs::path sdk_dir = fs::path(extensions_dir_) / "_sdk";
+        if (!extensions_dir_.empty() && fs::is_directory(sdk_dir, sec)) {
+            has_sdk = true;
+            const char* cur_pp = std::getenv("PYTHONPATH");
+            sdk_pythonpath = sdk_dir.string();
+            if (cur_pp && *cur_pp) sdk_pythonpath += std::string(":") + cur_pp;
+        }
+    }
+
     const std::string env_id = "WV_EXT_ID=" + m.id;
     const std::string env_port = "WV_EXT_PORT=" + std::to_string(port);
     const std::string env_token = "WV_EXT_TOKEN=" + st.token;
     const std::string env_dir = "WV_EXT_DIR=" + m.dir;
     const std::string env_ver = "WV_EXT_VERSION=" + m.version;
     const std::string env_api = "WV_EXT_API=webviewer-ext/1";
+    const std::string env_data = "WV_EXT_DATA_DIR=" + data_path.string();
 
     const pid_t pid = fork();
     if (pid < 0) {
@@ -739,6 +778,8 @@ bool ModuleManager::spawnLocked(ExtensionStatus& st, std::string& out_error)
         setenv("WV_EXT_DIR", env_dir.c_str() + std::strlen("WV_EXT_DIR="), 1);
         setenv("WV_EXT_VERSION", env_ver.c_str() + std::strlen("WV_EXT_VERSION="), 1);
         setenv("WV_EXT_API", env_api.c_str() + std::strlen("WV_EXT_API="), 1);
+        setenv("WV_EXT_DATA_DIR", env_data.c_str() + std::strlen("WV_EXT_DATA_DIR="), 1);
+        if (has_sdk) setenv("PYTHONPATH", sdk_pythonpath.c_str(), 1);
         execvp(argv[0], argv.data());
         _exit(127);
     }

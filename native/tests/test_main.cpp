@@ -787,7 +787,7 @@ TEST(module_manager_manifest_validation_and_core_lock)
 
     wv::ModuleManager mm;
     std::string err;
-    CHECK(mm.init(exts.string(), (root / "logs").string(), err));
+    CHECK(mm.init(exts.string(), (root / "logs").string(), (root / "data").string(), err));
     CHECK(err.empty());
     CHECK(mm.size() == 8); // good, escape, abs, req, badid, dup1, dup2, badjson
     CHECK(mm.hasExtension("good"));
@@ -844,6 +844,7 @@ TEST(module_manager_enable_running_disable_kills_process)
         std::ofstream(extDir / "main.py") <<
             "import json, os\n"
             "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "open(os.path.join(os.environ['WV_EXT_DATA_DIR'], 'marker.txt'), 'w').write('ok')\n"
             "class H(BaseHTTPRequestHandler):\n"
             "    def log_message(self, *a): pass\n"
             "    def do_GET(self):\n"
@@ -862,7 +863,7 @@ TEST(module_manager_enable_running_disable_kills_process)
 
     wv::ModuleManager mm;
     std::string err;
-    CHECK(mm.init((root / "extensions").string(), (root / "logs").string(), err));
+    CHECK(mm.init((root / "extensions").string(), (root / "logs").string(), (root / "data").string(), err));
 
     // enable -> health OK -> running with live pid
     CHECK(mm.enable("mini", err));
@@ -875,7 +876,14 @@ TEST(module_manager_enable_running_disable_kills_process)
     const wv::json::Value st = mm.statusJson("mini");
     const int pid = st.find("pid") ? static_cast<int>(st.find("pid")->num()) : 0;
     CHECK(pid > 0);
-    CHECK(kill(static_cast<pid_t>(pid), 0) == 0);
+    if (pid > 0) CHECK(kill(static_cast<pid_t>(pid), 0) == 0);
+    // host injects a per-extension data directory (0700) that the sidecar can write to
+    {
+        std::error_code dec;
+        const fs::path dd = root / "data" / "mini";
+        CHECK(fs::is_directory(dd, dec));
+        CHECK(fs::is_regular_file(dd / "marker.txt", dec));
+    }
     // loopback HTTP reaches the sidecar with the host-injected token
     {
         wv::SimpleHttpResponse resp;
@@ -896,7 +904,7 @@ TEST(module_manager_enable_running_disable_kills_process)
     CHECK(!mm.isRunning("mini"));
     CHECK(mm.stateOf("mini") == "stopped");
     CHECK(mm.portOf("mini") == 0);
-    CHECK(kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH);
+    if (pid > 0) CHECK(kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH);
     const wv::json::Value st2 = mm.statusJson("mini");
     CHECK(static_cast<int>(st2.find("lastPid")->num()) == pid);
     CHECK(st2.find("lastSignal") && (st2.find("lastSignal")->text() == "SIGTERM" || st2.find("lastSignal")->text() == "SIGKILL"));
@@ -908,7 +916,11 @@ TEST(module_manager_enable_running_disable_kills_process)
     CHECK(mm.enable("mini", err));
     const int pid2 = static_cast<int>(mm.statusJson("mini").find("pid")->num());
     CHECK(pid2 > 0 && pid2 != pid);
-    CHECK(kill(static_cast<pid_t>(pid2), 0) == 0);
+    if (pid2 > 0) CHECK(kill(static_cast<pid_t>(pid2), 0) == 0);
+    if (pid2 <= 0) {
+        mm.shutdown();
+        return;
+    }
 
     // crash detection: SIGKILL the sidecar behind the manager's back
     CHECK(kill(static_cast<pid_t>(pid2), SIGKILL) == 0);
@@ -929,7 +941,7 @@ TEST(module_manager_enable_running_disable_kills_process)
     // shutdown kills everything it owns
     mm.shutdown();
     CHECK(mm.stateOf("mini") == "stopped");
-    CHECK(kill(static_cast<pid_t>(pid3), 0) != 0 && errno == ESRCH);
+    if (pid3 > 0) CHECK(kill(static_cast<pid_t>(pid3), 0) != 0 && errno == ESRCH);
 
     // startup failure: entry exits immediately -> startup_failed, no zombie left
     CHECK(!mm.enable("dies", err));
