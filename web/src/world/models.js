@@ -11,17 +11,20 @@ export async function buildModels(sceneDesc, onModelError) {
   const loader = new GLTFLoader();
   const anchor = sceneDesc.world.anchor;
   const models = sceneDesc.models || [];
+  const assetBase = sceneDesc.assetBase || '/assets/';
 
   for (const spec of models) {
     try {
-      const gltf = await loader.loadAsync(`/assets/${spec.asset}`);
+      const gltf = await loader.loadAsync(`${assetBase}${spec.asset}`);
       const root = gltf.scene;
       root.name = spec.id;
+      root.userData.entityId = spec.id;
       root.position.set(anchor[0] + spec.position[0], anchor[1] + spec.position[1], anchor[2] + spec.position[2]);
       const [qx, qy, qz, qw] = spec.rotation;
       root.quaternion.set(qx, qy, qz, qw);
       root.scale.set(spec.scale[0], spec.scale[1], spec.scale[2]);
       root.traverse((obj) => {
+        obj.userData.entityId = spec.id;
         if (obj.isMesh && obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           for (const m of mats) {

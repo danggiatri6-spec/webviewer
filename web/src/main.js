@@ -1,8 +1,15 @@
 // InRealm WebViewer — Player Mode front-end entry.
-// The browser only renders and collects input; the C++ webviewer-host owns the
-// scene, the visibility policy and the authoritative player state.
+// The browser renders the scene and collects input. Two interchangeable
+// transports drive the same UI:
+//   * hosted  : C++ webviewer-host over loopback/LAN (HTTP + WebSocket
+//               webviewer-player/1) — the C++ PlayerWorld is authoritative;
+//   * standalone (lightweight, no PC): a static scene bundle (scenes/coastal)
+//               plus LocalHost.js, an in-browser simulation of the same rules,
+//               serving the same message protocol.
+// Core Player-mode loop: walk, chat, touch, sit, pay (sandbox currency).
 
 import { NetClient } from './net.js';
+import { LocalHost } from './localhost.js';
 import { PlayerInput } from './input.js';
 import { WorldRenderer } from './world/world.js';
 import { Hud } from './ui/hud.js';
@@ -10,28 +17,83 @@ import { Hud } from './ui/hud.js';
 const hud = new Hud();
 const canvas = document.getElementById('view');
 
-async function fetchJson(url) {
-  const resp = await fetch(url, { cache: 'no-store' });
+// ---- Access token (only needed when the host is bound to a LAN address) ----
+const urlToken = new URLSearchParams(location.search).get('token') || '';
+if (urlToken) {
+  try { sessionStorage.setItem('wv_token', urlToken); } catch (_) { /* ignore */ }
+}
+const TOKEN = urlToken || (() => {
+  try { return sessionStorage.getItem('wv_token') || ''; } catch (_) { return ''; }
+})();
+
+function authHeaders() {
+  return TOKEN ? { 'X-WebViewer-Token': TOKEN } : {};
+}
+
+async function fetchJson(url, opts = {}) {
+  const resp = await fetch(url, { cache: 'no-store', ...opts, headers: { ...authHeaders(), ...(opts.headers || {}) } });
   if (!resp.ok) throw new Error(`${url} → HTTP ${resp.status}`);
   return resp.json();
+}
+
+async function loadSessionAndScene() {
+  // 1) Hosted mode: talk to the C++ webviewer-host.
+  try {
+    const [session, sceneDesc] = await Promise.all([fetchJson('/api/session'), fetchJson('/api/scene')]);
+    return { session, sceneDesc, standalone: false };
+  } catch (hostErr) {
+    if (location.protocol === 'file:') {
+      throw new Error('请通过 HTTP 访问（静态托管或 webviewer-host）：' + hostErr.message);
+    }
+    // 2) Standalone lightweight web mode: static scene bundle + in-browser host.
+    let bundle;
+    try {
+      const resp = await fetch('./scenes/coastal/scene.json', { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`scenes/coastal/scene.json → HTTP ${resp.status}`);
+      bundle = await resp.json();
+    } catch (bundleErr) {
+      throw new Error(`未找到 webviewer-host（${hostErr.message}），且静态场景包不可用（${bundleErr.message}）`);
+    }
+    const sceneDesc = bundle.scene;
+    sceneDesc.assetBase = './scenes/coastal/';
+    return { session: bundle.session, sceneDesc, standalone: true, bundle };
+  }
 }
 
 async function boot() {
   let session;
   let sceneDesc;
+  let standalone = false;
+  let bundle = null;
   try {
-    [session, sceneDesc] = await Promise.all([fetchJson('/api/session'), fetchJson('/api/scene')]);
+    ({ session, sceneDesc, standalone, bundle } = await loadSessionAndScene());
   } catch (err) {
-    hud.fatal(`无法从 webviewer-host 读取会话/场景信息：${err.message}`);
+    hud.fatal(`无法读取会话/场景信息：${err.message}`);
     return;
   }
+
+  // ---- Interaction map (touchables / seats / pay targets) ----
+  const inter = sceneDesc.interactions || {};
+  const touchables = inter.touchables || [];
+  const seats = inter.seats || [];
+  const payTargets = inter.payTargets || [];
+  const touchableById = new Map(touchables.map((t) => [t.entity, t]));
+  const payByEntity = new Map(payTargets.map((p) => [p.entity, p]));
+  const centerByEntity = new Map(touchables.map((t) => [t.entity, t.center]));
+  let myName = (session.player && session.player.name) || (inter.player && inter.player.name) || '访客';
+  let wallet = {
+    currency: (inter.wallet && inter.wallet.currency) || 'L$',
+    balance: (inter.wallet && (inter.wallet.balance ?? inter.wallet.startingBalance)) ?? 0,
+  };
+
   hud.setSession(session, sceneDesc);
+  hud.setPlayer(myName);
+  hud.setWallet(wallet);
+  hud.setHostKind(standalone ? 'local' : 'host');
 
   let world;
   try {
-    world = new WorldRenderer(canvas, sceneDesc, {
-      onToast: (m) => hud.toast(m),
-    });
+    world = new WorldRenderer(canvas, sceneDesc, { onToast: (m) => hud.toast(m) });
     await world.init((text) => hud.setLoadingText(text));
   } catch (err) {
     console.error(err);
@@ -39,36 +101,239 @@ async function boot() {
     return;
   }
 
+  // ---- Runtime state ----
   let started = false;
   let ready = false;
   let lastState = null;
-  let lastSend = 0;
-  let lastFpsAt = performance.now();
   let frames = 0;
   let fps = 0;
+  let lastFpsAt = performance.now();
+  let chatOpen = false;
+  let payTarget = null; // pay target currently shown in the modal
 
-  const input = new PlayerInput(canvas, {
-    onInteract: (locked) => {
-      if (started && !input.isTouch) hud.setPromptVisible(!locked);
-    },
-  });
+  const chatForm = document.getElementById('chatForm');
+  const chatInput = document.getElementById('chatInput');
+  const chatPanel = document.getElementById('chatPanel');
+  const payModal = document.getElementById('payModal');
+  const payTitle = document.getElementById('payTitle');
+  const payDesc = document.getElementById('payDesc');
+  const payPresets = document.getElementById('payPresets');
+  const payAmount = document.getElementById('payAmount');
+  const payError = document.getElementById('payError');
+  const payConfirm = document.getElementById('payConfirm');
+  const payCancel = document.getElementById('payCancel');
+
+  function uiBusy() {
+    return chatOpen || !!payTarget;
+  }
+
+  function refreshInputEnabled() {
+    input.setEnabled(ready && !uiBusy());
+    if (ready && !input.isTouch) {
+      hud.setPromptVisible(!input.pointerLocked && !uiBusy());
+    }
+  }
 
   function finishLoadingIfReady() {
     if (ready || !started || !lastState) return;
     ready = true;
-    input.setEnabled(true);
     hud.hideLoading();
-    hud.showHud(true);
+    hud.setState(lastState);
+    hud.setChatVisible(true);
+    hud.setCrosshairVisible(!input.isTouch);
+    hud.setTouchVisible(input.isTouch);
     hud.setPromptVisible(!input.isTouch && !input.pointerLocked);
+    refreshInputEnabled();
   }
 
-  const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/player`;
-  const net = new NetClient(wsUrl, {
+  // ---- Pay modal ----
+  function closePayModal() {
+    payTarget = null;
+    payModal.classList.add('hidden');
+    payAmount.blur();
+    refreshInputEnabled();
+    if (ready && started && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
+  }
+
+  function openPayModal(target) {
+    payTarget = target;
+    payError.classList.add('hidden');
+    payError.textContent = '';
+    payTitle.textContent = `付款给「${target.label}」`;
+    payDesc.textContent = `当前余额 ${wallet.balance} ${wallet.currency} · 沙盒货币，仅本地模拟，不涉及真实支付。`;
+    payPresets.textContent = '';
+    const presets = target.presets || [5, 10, 25];
+    for (const amount of presets) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = `${wallet.currency}${amount}`;
+      btn.dataset.amount = String(amount);
+      btn.addEventListener('click', () => {
+        payAmount.value = String(amount);
+        for (const b of payPresets.children) b.classList.toggle('active', b === btn);
+      });
+      payPresets.appendChild(btn);
+    }
+    payPresets.firstElementChild?.classList.add('active');
+    payAmount.value = String(presets[0] || 5);
+    payAmount.max = String(target.maxAmount || 100000);
+    payModal.classList.remove('hidden');
+    if (document.pointerLockElement) document.exitPointerLock();
+    input.setEnabled(false);
+    hud.setHint('');
+    payAmount.focus();
+  }
+
+  payCancel.addEventListener('click', closePayModal);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && payTarget) {
+      e.preventDefault();
+      closePayModal();
+    }
+  });
+  payAmount.addEventListener('input', () => {
+    for (const b of payPresets.children) b.classList.toggle('active', b.dataset.amount === payAmount.value);
+  });
+  payAmount.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      payConfirm.click();
+    } else if (e.key === 'Escape') {
+      closePayModal();
+    }
+  });
+
+  // ---- Chat ----
+  function openChat() {
+    if (!started || chatOpen || payTarget) return;
+    chatOpen = true;
+    chatPanel.classList.remove('hidden');
+    chatForm.classList.remove('hidden');
+    if (document.pointerLockElement) document.exitPointerLock();
+    input.setEnabled(false);
+    hud.setPromptVisible(false);
+    hud.setHint('');
+    chatInput.value = '';
+    chatInput.focus();
+  }
+
+  function closeChat() {
+    if (!chatOpen) return;
+    chatOpen = false;
+    chatForm.classList.add('hidden');
+    chatInput.blur();
+    refreshInputEnabled();
+    if (ready && started && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
+  }
+
+  chatForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = chatInput.value.trim();
+    if (text) net.send({ type: 'chat', text });
+    closeChat();
+  });
+  chatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeChat();
+    }
+  });
+
+  // ---- Input ----
+  const input = new PlayerInput(canvas, {
+    onInteract: (locked) => {
+      if (started && !input.isTouch) hud.setPromptVisible(!locked && !uiBusy());
+    },
+  });
+  input.setEnabled(false);
+
+  // ---- Player actions (decided by the host; UI only sends intents) ----
+  function nearestSeat() {
+    if (!lastState) return null;
+    let best = null;
+    let bestDist = Infinity;
+    for (const s of seats) {
+      if (!Array.isArray(s.pos)) continue;
+      const dx = s.pos[0] - lastState.pos[0];
+      const dy = s.pos[1] - lastState.pos[1];
+      const d = Math.hypot(dx, dy);
+      if (d <= (s.range ?? 2.5) && d < bestDist) {
+        best = s;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  function nearestPayTarget(maxDist = 6.0) {
+    if (!lastState) return null;
+    let best = null;
+    let bestDist = Infinity;
+    for (const p of payTargets) {
+      const c = centerByEntity.get(p.entity);
+      if (!c) continue;
+      const d = Math.hypot(c[0] - lastState.pos[0], c[1] - lastState.pos[1]);
+      if (d <= maxDist && d < bestDist) {
+        best = p;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  function doTouch() {
+    if (!net.handshaken || !lastState) return;
+    const picked = world.pickCenter();
+    if (picked && touchableById.has(picked)) net.send({ type: 'touch', entity: picked });
+    else net.send({ type: 'touch' });
+  }
+
+  function doSitToggle() {
+    if (!net.handshaken || !lastState) return;
+    if (lastState.sitting) {
+      net.send({ type: 'stand' });
+      return;
+    }
+    const seat = nearestSeat();
+    net.send(seat ? { type: 'sit', seat: seat.seatId } : { type: 'sit' });
+  }
+
+  function doPay() {
+    if (!net.handshaken || !lastState) return;
+    const picked = world.pickCenter();
+    let target = picked ? payByEntity.get(picked) : null;
+    if (!target) target = nearestPayTarget();
+    if (!target) {
+      hud.toast('附近没有可以付款的对象（靠近小费箱，或准星对准它）');
+      return;
+    }
+    openPayModal(target);
+  }
+
+  payConfirm.addEventListener('click', () => {
+    if (!payTarget) return;
+    const amount = Number(payAmount.value);
+    if (!Number.isInteger(amount) || amount < 1) {
+      payError.textContent = '请输入正整数金额';
+      payError.classList.remove('hidden');
+      return;
+    }
+    payError.classList.add('hidden');
+    net.send({ type: 'pay', entity: payTarget.entity, amount });
+  });
+
+  // ---- Transport ----
+  const handlers = {
     onHelloOk: (msg) => {
       started = true;
+      if (msg.player && msg.player.name) myName = msg.player.name;
+      if (msg.wallet) wallet = { currency: msg.wallet.currency || wallet.currency, balance: msg.wallet.balance ?? wallet.balance };
+      hud.setPlayer(myName);
+      hud.setWallet(wallet);
       world.setSpawn(msg.spawn);
       hud.setReconnect(false);
       hud.setNet('ok');
+      hud.showHud(true);
       finishLoadingIfReady();
     },
     onState: (msg) => {
@@ -77,6 +342,10 @@ async function boot() {
       finishLoadingIfReady();
     },
     onError: (code, message) => {
+      if (code === 'bad_chat' || code === 'chat_too_fast') {
+        hud.toast(code === 'chat_too_fast' ? '发言太快了，稍等片刻' : '消息内容无效');
+        return;
+      }
       hud.toast(`Host 拒绝（${code}）：${message}`);
     },
     onDisconnected: () => {
@@ -87,7 +356,66 @@ async function boot() {
       if (started) hud.setReconnect(true);
       hud.setNet('reconnecting');
     },
-  });
+    onChat: (msg) => hud.appendChatLine(msg),
+    onChatLog: (list) => {
+      hud.clearChat();
+      for (const msg of list) hud.appendChatLine(msg);
+    },
+    onTouchResult: (res) => {
+      if (res.ok) {
+        hud.toast(`触碰了「${res.label}」`, 1600);
+      } else if (res.reason === 'out_of_reach') {
+        hud.toast(`「${res.label || '目标'}」太远了，靠近一点再触碰`, 2200);
+      } else if (res.reason === 'not_touchable') {
+        hud.toast('这个对象不能触碰', 1800);
+      } else if (res.reason === 'nothing_in_reach') {
+        hud.toast('视线前方没有可触碰的对象', 1800);
+      }
+    },
+    onSitResult: (res) => {
+      if (res.ok) hud.toast(`已坐下：${res.label}（按 X 或移动键站起）`, 2000);
+    },
+    onStandResult: (res) => {
+      if (res.ok) hud.toast('已站起', 1400);
+    },
+    onPayResult: (res) => {
+      if (res.ok) {
+        if (typeof res.balance === 'number') {
+          wallet = { currency: res.currency || wallet.currency, balance: res.balance };
+          hud.setWallet(wallet);
+        }
+        closePayModal();
+        hud.toast(`付款成功：${res.currency}${res.amount} → ${res.label}（回执 ${res.receiptId}，余额 ${res.balance}）`, 4200);
+      } else {
+        const reasons = {
+          insufficient_funds: `余额不足（当前 ${res.balance} ${res.currency || wallet.currency}）`,
+          bad_amount: '金额无效：请输入不超过上限的正整数',
+          not_payable: '这个对象不接受付款',
+        };
+        const text = reasons[res.reason] || res.message || '付款失败';
+        payError.textContent = text;
+        payError.classList.remove('hidden');
+        if (typeof res.balance === 'number') {
+          wallet = { currency: res.currency || wallet.currency, balance: res.balance };
+          hud.setWallet(wallet);
+        }
+      }
+    },
+    onWallet: (msg) => {
+      wallet = { currency: msg.currency || wallet.currency, balance: msg.balance ?? wallet.balance };
+      hud.setWallet(wallet);
+    },
+  };
+
+  let net;
+  if (standalone) {
+    net = new LocalHost(bundle, handlers);
+  } else {
+    const q = TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : '';
+    const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/player${q}`;
+    net = new NetClient(wsUrl, handlers);
+  }
+  net.connect();
 
   // ---- Desktop: click to enter (pointer lock). ----
   document.getElementById('playBtn').addEventListener('click', (e) => {
@@ -99,12 +427,13 @@ async function boot() {
     input.requestPointerLock();
   });
   canvas.addEventListener('click', () => {
-    if (!input.isTouch && started && !input.pointerLocked) input.requestPointerLock();
+    if (!input.isTouch && started && !input.pointerLocked && !uiBusy() && ready) input.requestPointerLock();
   });
   document.addEventListener('pointerlockchange', () => {
     if (input.isTouch) return;
     const locked = document.pointerLockElement === canvas;
-    hud.setPromptVisible(started && !locked);
+    input.pointerLocked = locked; // keep in sync even when lock was requested from Play button
+    hud.setPromptVisible(started && !locked && !uiBusy());
   });
 
   if (input.isTouch) {
@@ -112,12 +441,31 @@ async function boot() {
     hud.setPromptVisible(false);
   }
 
-  net.connect();
+  // ---- Render loop ----
+  let lastHintAt = 0;
+  function updateHint(now) {
+    if (now - lastHintAt < 150) return;
+    lastHintAt = now;
+    if (!started || !lastState || uiBusy()) return;
+    const parts = [];
+    if (lastState.sitting) parts.push('已坐下 · 按 X 或移动键站起');
+    const seat = lastState.sitting ? null : nearestSeat();
+    if (seat) parts.push(`按 X 坐下「${seat.label}」`);
+    const aimed = world.pickCenter();
+    if (aimed && touchableById.has(aimed)) {
+      parts.push(`E 触碰「${touchableById.get(aimed).label}」`);
+    } else if (!lastState.sitting && !seat) {
+      parts.push('X 坐下');
+    }
+    parts.push('P 付款', 'Enter 聊天');
+    hud.setHint(parts.join(' · '));
+  }
 
   function frame() {
     requestAnimationFrame(frame);
     const now = performance.now();
     world.renderFrame();
+    updateHint(now);
 
     frames += 1;
     if (now - lastFpsAt >= 500) {
@@ -126,22 +474,28 @@ async function boot() {
       lastFpsAt = now;
       hud.setFps(fps);
     }
-
     if (started && lastState) hud.setState(lastState);
   }
   requestAnimationFrame(frame);
 
-  // Input is sampled on a timer (independent of the render frame rate) so the
-  // authoritative host keeps receiving intents even when rendering is slow.
+  // ---- Authoritative input loop ----
+  // Movement is sampled on a timer independent of the render frame rate so the
+  // host keeps receiving intents even when rendering is slow (software GL).
   setInterval(() => {
-    if (!started || !net.handshaken) return;
-    const intent = input.sample(!!lastState?.flying);
-    net.send({ type: 'input', ...intent });
-    lastSend = performance.now();
+    if (!started || !net.handshaken || !ready) return;
+    if (!uiBusy()) {
+      const intent = input.sample(!!lastState?.flying);
+      net.send({ type: 'input', ...intent });
+      const act = input.takeActions();
+      if (act.touch) doTouch();
+      if (act.sit) doSitToggle();
+      if (act.pay) doPay();
+      if (act.chat) openChat();
+    }
   }, 33);
 }
 
 boot().catch((err) => {
   console.error(err);
-  hud.fatal(String(err?.message || err));
+  hud.fatal(String(err && err.message ? err.message : err));
 });

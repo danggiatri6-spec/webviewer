@@ -1,17 +1,27 @@
-// DOM overlay controller for the webviewer Player HUD.
+// DOM overlay controller for the webviewer Player HUD:
+// status + wallet, local chat log, action hint bar, toasts.
+
+const MAX_CHAT_LINES = 80;
 
 export class Hud {
   constructor() {
     this.$ = (id) => document.getElementById(id);
     this.hud = this.$('hud');
     this.badgeNet = this.$('badgeNet');
+    this.badgeHost = this.$('badgeHost');
     this.sceneTitle = this.$('sceneTitle');
     this.sceneSub = this.$('sceneSub');
+    this.player = this.$('hudPlayer');
+    this.wallet = this.$('hudWallet');
     this.pos = this.$('hudPos');
     this.state = this.$('hudState');
     this.fps = this.$('hudFps');
     this.prompt = this.$('prompt');
     this.touchUi = this.$('touchUi');
+    this.crosshair = this.$('crosshair');
+    this.hint = this.$('hint');
+    this.chatPanel = this.$('chatPanel');
+    this.chatLog = this.$('chatLog');
     this.reconnect = this.$('reconnect');
     this.toastEl = this.$('toast');
     this.loading = this.$('loading');
@@ -20,6 +30,7 @@ export class Hud {
     this.fatalText = this.$('fatalText');
     this._toastTimer = null;
     this._lastToast = '';
+    this._hint = '';
   }
 
   setLoadingText(text) {
@@ -49,10 +60,31 @@ export class Hud {
     this.sceneSub.textContent = `${sceneDesc.scene.id} · pack v${ver} · ${terrain} · ${water} · ${models} 个模型`;
   }
 
+  setPlayer(name) {
+    this.player.textContent = name || '—';
+  }
+
+  setWallet(wallet) {
+    if (!wallet) return;
+    this.wallet.textContent = `${wallet.balance} ${wallet.currency || 'L$'}`;
+  }
+
+  // kind: 'host' (C++ authoritative host) or 'local' (in-browser standalone)
+  setHostKind(kind) {
+    if (!this.badgeHost) return;
+    if (kind === 'local') {
+      this.badgeHost.textContent = '本地 Web 模拟';
+      this.badgeHost.classList.add('local');
+    } else {
+      this.badgeHost.textContent = 'C++ Host';
+      this.badgeHost.classList.remove('local');
+    }
+  }
+
   setNet(kind) {
     this.badgeNet.classList.remove('ok', 'bad');
     if (kind === 'ok') {
-      this.badgeNet.textContent = '已连接 · C++ Host';
+      this.badgeNet.textContent = '已连接';
       this.badgeNet.classList.add('ok');
     } else if (kind === 'reconnecting') {
       this.badgeNet.textContent = '重连中…';
@@ -74,6 +106,25 @@ export class Hud {
     this.touchUi.classList.toggle('hidden', !show);
   }
 
+  setCrosshairVisible(show) {
+    this.crosshair.classList.toggle('hidden', !show);
+  }
+
+  setChatVisible(show) {
+    this.chatPanel.classList.toggle('hidden', !show);
+  }
+
+  setHint(text) {
+    if (text === this._hint) return;
+    this._hint = text || '';
+    if (!text) {
+      this.hint.classList.add('hidden');
+      return;
+    }
+    this.hint.textContent = text;
+    this.hint.classList.remove('hidden');
+  }
+
   setFps(fps) {
     this.fps.textContent = `${fps} fps`;
   }
@@ -81,13 +132,36 @@ export class Hud {
   setState(state) {
     const [x, y, z] = state.pos;
     this.pos.textContent = `x ${x.toFixed(1)}  y ${y.toFixed(1)}  z ${z.toFixed(1)}`;
-    if (state.flying) {
+    if (state.sitting) {
+      this.state.textContent = `坐下 · 座位 ${state.seatId || ''}`;
+    } else if (state.flying) {
       this.state.textContent = `飞行中 · 地表 z ${state.groundZ.toFixed(1)}`;
     } else if (state.onGround) {
       this.state.textContent = `地面行走 · 地表 z ${state.groundZ.toFixed(1)}`;
     } else {
       this.state.textContent = `空中 · 地表 z ${state.groundZ.toFixed(1)}`;
     }
+  }
+
+  appendChatLine(msg) {
+    const line = document.createElement('div');
+    line.className = 'chat-line';
+    const name = document.createElement('span');
+    name.className = `chat-name ${msg.from === 'object' ? 'object' : 'player'}`;
+    name.textContent = `${msg.name || '?'}：`;
+    const text = document.createElement('span');
+    text.className = 'chat-text';
+    text.textContent = msg.text || '';
+    line.append(name, text);
+    this.chatLog.appendChild(line);
+    while (this.chatLog.childElementCount > MAX_CHAT_LINES) {
+      this.chatLog.removeChild(this.chatLog.firstElementChild);
+    }
+    this.chatLog.scrollTop = this.chatLog.scrollHeight;
+  }
+
+  clearChat() {
+    this.chatLog.textContent = '';
   }
 
   toast(message, ms = 4200) {

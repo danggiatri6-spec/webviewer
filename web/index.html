@@ -22,28 +22,47 @@
     <div class="hud-row">
       <span id="badgePlayer" class="badge badge-player">PLAYER MODE · 只读</span>
       <span id="badgeNet" class="badge badge-net">连接中…</span>
+      <span id="badgeHost" class="badge badge-host">C++ Host</span>
     </div>
     <div id="sceneTitle" class="scene-title">—</div>
     <div id="sceneSub" class="scene-sub">—</div>
     <div class="hud-grid">
+      <span class="k">玩家</span><span id="hudPlayer" class="v">—</span>
+      <span class="k">钱包</span><span id="hudWallet" class="v">—</span>
       <span class="k">位置</span><span id="hudPos" class="v">—</span>
       <span class="k">状态</span><span id="hudState" class="v">—</span>
       <span class="k">帧率</span><span id="hudFps" class="v">—</span>
     </div>
   </div>
 
+  <!-- Crosshair (desktop) -->
+  <div id="crosshair" class="crosshair hidden"></div>
+
+  <!-- Action hint (bottom centre, above chat) -->
+  <div id="hint" class="hint hidden">—</div>
+
+  <!-- Local chat panel -->
+  <div id="chatPanel" class="chat hidden">
+    <div id="chatLog" class="chat-log"></div>
+    <form id="chatForm" class="chat-form hidden" autocomplete="off">
+      <input id="chatInput" type="text" maxlength="240" placeholder="说点什么…（Enter 发送，Esc 取消）" />
+    </form>
+  </div>
+
   <!-- Center start prompt (desktop) -->
   <div id="prompt" class="prompt hidden">
     <div class="prompt-card">
       <h1>InRealm WebViewer</h1>
-      <p class="lead">C++ 权威世界 · Web three.js 渲染 · Player 模式只读体验</p>
+      <p class="lead">C++ 权威世界 · Web three.js 渲染 · Player 模式</p>
       <button id="playBtn" type="button">点击进入</button>
       <ul class="keys">
-        <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动</li>
+        <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 行走</li>
         <li><kbd>Shift</kbd> 奔跑</li>
-        <li><kbd>Space</kbd> 跳跃 / 飞行上升</li>
-        <li><kbd>C</kbd> 飞行下降</li>
-        <li><kbd>F</kbd> 切换飞行</li>
+        <li><kbd>Space</kbd> 跳跃</li>
+        <li><kbd>E</kbd> / 左键 触碰</li>
+        <li><kbd>X</kbd> 坐下 / 站起</li>
+        <li><kbd>P</kbd> 付款</li>
+        <li><kbd>Enter</kbd> 聊天</li>
         <li><kbd>Esc</kbd> 释放鼠标</li>
       </ul>
     </div>
@@ -53,14 +72,31 @@
   <div id="touchUi" class="touch-ui hidden">
     <div id="joyBase" class="joy-base"><div id="joyKnob" class="joy-knob"></div></div>
     <div id="touchActions" class="touch-actions">
+      <button id="btnTouch" type="button">触碰</button>
+      <button id="btnSit" type="button">坐下</button>
+      <button id="btnPay" type="button">付款</button>
+      <button id="btnChat" type="button">聊天</button>
       <button id="btnJump" type="button">跳</button>
-      <button id="btnFly" type="button">飞</button>
-      <button id="btnDown" type="button">降</button>
+    </div>
+  </div>
+
+  <!-- Pay modal (sandbox currency, no real money) -->
+  <div id="payModal" class="modal hidden">
+    <div class="modal-card">
+      <h2 id="payTitle">付款</h2>
+      <p id="payDesc" class="modal-desc">沙盒货币，仅本地模拟，不涉及真实支付。</p>
+      <div id="payPresets" class="pay-presets"></div>
+      <input id="payAmount" type="number" min="1" step="1" inputmode="numeric" />
+      <div id="payError" class="pay-error hidden"></div>
+      <div class="modal-actions">
+        <button id="payCancel" type="button">取消</button>
+        <button id="payConfirm" type="button" class="primary">确认付款</button>
+      </div>
     </div>
   </div>
 
   <!-- Reconnecting banner -->
-  <div id="reconnect" class="reconnect hidden">与 C++ Host 的连接已断开，正在重连…</div>
+  <div id="reconnect" class="reconnect hidden">与 Host 的连接已断开，正在重连…</div>
 
   <!-- Error toast -->
   <div id="toast" class="toast hidden"></div>

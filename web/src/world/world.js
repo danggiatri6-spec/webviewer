@@ -39,6 +39,9 @@ export class WorldRenderer {
     };
 
     this.water = null;
+    this.modelsGroup = null;
+    this.raycaster = new THREE.Raycaster();
+    this.raycaster.far = 200;
     this.eyeHeight = EYE_DEFAULT;
     this.hasState = false;
     this.current = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
@@ -60,8 +63,22 @@ export class WorldRenderer {
     this.water = buildWater(desc, this.shared);
     if (this.water) this.scene.add(this.water);
     onProgress('加载场景模型…');
-    this.scene.add(await buildModels(desc, (msg) => this.onToast(msg)));
+    this.modelsGroup = await buildModels(desc, (msg) => this.onToast(msg));
+    this.scene.add(this.modelsGroup);
     onProgress('场景就绪');
+  }
+
+  // Client-side pick for the crosshair (used to choose which entity to ask the
+  // host to touch / pay). The host still validates reach and touchability.
+  pickCenter() {
+    if (!this.modelsGroup) return null;
+    this.camera.updateMatrixWorld();
+    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+    const hits = this.raycaster.intersectObjects(this.modelsGroup.children, true);
+    if (!hits.length) return null;
+    let obj = hits[0].object;
+    while (obj && !obj.userData.entityId) obj = obj.parent;
+    return obj ? obj.userData.entityId : null;
   }
 
   resize() {

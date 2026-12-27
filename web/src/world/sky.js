@@ -63,7 +63,7 @@ export async function buildSky(sceneDesc, shared, scene) {
 
   if (env.equirect && env.image) {
     try {
-      const tex = await new THREE.TextureLoader().loadAsync(`/assets/${env.image}`);
+      const tex = await new THREE.TextureLoader().loadAsync(`${desc.assetBase || '/assets/'}${env.image}`);
       tex.colorSpace = THREE.SRGBColorSpace;
       const geo = new THREE.SphereGeometry(1400, 48, 32);
       const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false });

@@ -1,6 +1,7 @@
 // WebSocket client for the webviewer-player/1 protocol (see docs/player-protocol-v1.md).
 // The browser is an unprivileged view layer: it sends hello / input / ping and
-// renders the authoritative state broadcast by the C++ host.
+// player actions (chat / touch / sit / stand / pay); every outcome is decided
+// by the host and broadcast back (state, chat, *_result, wallet).
 
 export const PROTOCOL = 'webviewer-player/1';
 
@@ -68,6 +69,27 @@ export class NetClient {
           break;
         case 'error':
           this.handlers.onError?.(msg.code || 'error', msg.message || '');
+          break;
+        case 'chat':
+          this.handlers.onChat?.(msg);
+          break;
+        case 'chat_log':
+          this.handlers.onChatLog?.(msg.messages || []);
+          break;
+        case 'touch_result':
+          this.handlers.onTouchResult?.(msg);
+          break;
+        case 'sit_result':
+          this.handlers.onSitResult?.(msg);
+          break;
+        case 'stand_result':
+          this.handlers.onStandResult?.(msg);
+          break;
+        case 'pay_result':
+          this.handlers.onPayResult?.(msg);
+          break;
+        case 'wallet':
+          this.handlers.onWallet?.(msg);
           break;
         case 'pong':
           if (typeof msg.t === 'number') {

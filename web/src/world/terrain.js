@@ -21,7 +21,8 @@ export async function buildTerrain(sceneDesc, shared) {
   const minX = world.bounds.min[0];
   const minY = world.bounds.min[1];
 
-  const hm = await loadImagePixels(`/assets/${terrain.heightmap}`);
+  const assetBase = sceneDesc.assetBase || '/assets/';
+  const hm = await loadImagePixels(`${assetBase}${terrain.heightmap}`);
   const W = hm.width;
   const H = hm.height;
   if (W < 2 || H < 2) throw new Error('heightmap is too small');
@@ -32,7 +33,7 @@ export async function buildTerrain(sceneDesc, shared) {
   let splat = null;
   if (terrain.splatmap) {
     try {
-      const sm = await loadImagePixels(`/assets/${terrain.splatmap}`);
+      const sm = await loadImagePixels(`${assetBase}${terrain.splatmap}`);
       if (sm.width === W && sm.height === H) splat = sm;
     } catch (err) {
       console.warn('splatmap unavailable, using heuristic weights', err);

@@ -1,7 +1,8 @@
 // Input capture for Player mode: desktop pointer-lock FPS controls plus a
-// mobile touch joystick / drag-look. Produces intents consumed by main.js and
-// sent to the C++ host as `input` messages. No movement is computed here —
-// the host is authoritative.
+// mobile touch joystick / drag-look. Produces movement intents (sent to the
+// host as `input` messages) and edge-triggered player actions:
+//   touch (E / left click), sit-stand (X), pay (P), chat (Enter)
+// No movement or interaction outcome is computed here — the host is authoritative.
 
 const LOOK_SENSITIVITY = 0.0022; // rad per CSS pixel (desktop)
 
@@ -13,7 +14,11 @@ export class PlayerInput {
     this.lookDyaw = 0;
     this.lookDpitch = 0;
     this.jumpPending = false;
-    this.flyPending = false;
+    this.flyPending = false; // debug fly (not bound in the Player UI)
+    this.touchPending = false;
+    this.sitPending = false;
+    this.payPending = false;
+    this.chatPending = false;
     this.enabled = false;
     this.pointerLocked = false;
     this.isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -33,6 +38,9 @@ export class PlayerInput {
 
   _bindKeyboard() {
     window.addEventListener('keydown', (e) => {
+      // Never steal keys while the player is typing in a form field (chat / pay).
+      const el = document.activeElement;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return;
       if (e.repeat) {
         if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
         return;
@@ -43,7 +51,14 @@ export class PlayerInput {
         this.jumpPending = true;
         e.preventDefault();
       }
-      if (e.code === 'KeyF') this.flyPending = true;
+      if (e.code === 'KeyE') this.touchPending = true;
+      if (e.code === 'KeyX') this.sitPending = true;
+      if (e.code === 'KeyP') this.payPending = true;
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+        this.chatPending = true;
+        e.preventDefault();
+      }
+      if (e.code === 'KeyF') this.flyPending = true; // debug only: not advertised in the UI
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
     });
     window.addEventListener('keyup', (e) => {
@@ -68,6 +83,11 @@ export class PlayerInput {
       // mouse right (dx>0) → turn clockwise → yaw decreases (yaw is CCW positive)
       this.lookDyaw += -e.movementX * LOOK_SENSITIVITY;
       this.lookDpitch += -e.movementY * LOOK_SENSITIVITY;
+    });
+    // Left click while pointer-locked = touch what the crosshair points at.
+    document.addEventListener('mousedown', (e) => {
+      if (!this.pointerLocked || !this.enabled) return;
+      if (e.button === 0) this.touchPending = true;
     });
   }
 
@@ -157,9 +177,17 @@ export class PlayerInput {
       el.addEventListener('touchend', (e) => { off(); e.preventDefault(); }, { passive: false });
       el.addEventListener('touchcancel', () => off());
     };
-    hold('btnJump', () => { this.jumpPending = true; this.touchUp = true; }, () => { this.touchUp = false; });
-    hold('btnFly', () => { this.flyPending = true; }, () => {});
-    hold('btnDown', () => { this.touchDown = true; }, () => { this.touchDown = false; });
+    hold('btnJump', () => { this.jumpPending = true; }, () => {});
+    const tap = (id, fn) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('touchstart', (e) => { fn(); e.preventDefault(); }, { passive: false });
+      el.addEventListener('click', (e) => { fn(); e.preventDefault(); });
+    };
+    tap('btnTouch', () => { this.touchPending = true; });
+    tap('btnSit', () => { this.sitPending = true; });
+    tap('btnPay', () => { this.payPending = true; });
+    tap('btnChat', () => { this.chatPending = true; });
   }
 
   _updateJoy(t, knob) {
@@ -198,9 +226,6 @@ export class PlayerInput {
       if (!this.isTouch) {
         if (this.keys.has('Space')) vertical += 1;
         if (this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.keys.has('ControlRight')) vertical -= 1;
-      } else {
-        if (this.touchUp) vertical += 1;
-        if (this.touchDown) vertical -= 1;
       }
     }
 
@@ -216,6 +241,21 @@ export class PlayerInput {
     this.lookDpitch = 0;
     this.jumpPending = false;
     this.flyPending = false;
+    return out;
+  }
+
+  // Edge-triggered player actions accumulated since the last call.
+  takeActions() {
+    const out = {
+      touch: this.touchPending,
+      sit: this.sitPending,
+      pay: this.payPending,
+      chat: this.chatPending,
+    };
+    this.touchPending = false;
+    this.sitPending = false;
+    this.payPending = false;
+    this.chatPending = false;
     return out;
   }
 }
