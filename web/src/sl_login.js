@@ -210,10 +210,13 @@ export class SlLoginPanel {
   _emitState() {
     const state = !this.webSession ? 'logged_out' : (this.lastRegion?.connected ? 'in_region' : 'online');
     document.body.dataset.slState = state;
-    if (this.badge) {
-      this.badge.textContent = !this.webSession ? '未登录' : (this.lastRegion?.connected ? '已入区' : '已登录');
-      this.badge.classList.toggle('sl-on', !!this.webSession);
-      this.badge.classList.toggle('sl-in', !!this.lastRegion?.connected);
+    // Badge may live in the bottom dock shortcut and/or the side drawer app
+    // card; both are rebuilt by AppDock when shortcuts change, so query live.
+    const badgeText = !this.webSession ? '未登录' : (this.lastRegion?.connected ? '已入区' : '已登录');
+    for (const badge of document.querySelectorAll('#slBadge, .js-sl-badge')) {
+      badge.textContent = badgeText;
+      badge.classList.toggle('sl-on', !!this.webSession);
+      badge.classList.toggle('sl-in', !!this.lastRegion?.connected);
     }
     this.onStateChange(state, {
       loggedIn: !!this.webSession,

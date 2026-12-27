@@ -55,6 +55,259 @@ def parse_pos(text: str) -> tuple[float, float, float]:
     return nums[0], nums[1], nums[2]
 
 
+async def _wait_app_drawer(page, open_: bool) -> None:
+    """Wait for the sliding app drawer to finish its transform transition."""
+    await page.wait_for_function(
+        """(o) => {
+            const d = document.getElementById('appDrawer');
+            if (!d) return false;
+            const cs = getComputedStyle(d);
+            const r = d.getBoundingClientRect();
+            const open = d.classList.contains('open');
+            if (o) {
+                return open && cs.visibility === 'visible' && Number(cs.opacity) >= 0.99 &&
+                    r.right <= window.innerWidth + 1 && r.left >= -1 &&
+                    Math.abs(r.left - (window.innerWidth - d.offsetWidth)) <= 3;
+            }
+            return !open && cs.visibility === 'hidden';
+        }""", arg=open_, timeout=10000)
+
+
+async def _wait_dock_anim(page) -> None:
+    await page.wait_for_function(
+        """() => !document.getAnimations().some(a =>
+            a.playState === 'running' && a.effect &&
+            a.effect.target && a.effect.target.classList &&
+            a.effect.target.classList.contains('dock-item'))""", timeout=10000)
+
+
+async def _mouse_drag(page, x1: float, y1: float, x2: float, y2: float, mid_pause: int = 90) -> None:
+    await page.mouse.move(x1, y1)
+    await page.mouse.down()
+    await page.mouse.move((x1 + x2) / 2, (y1 + y2) / 2, steps=4)
+    await page.wait_for_timeout(mid_pause)
+    await page.mouse.move(x2, y2, steps=12)
+    await page.wait_for_timeout(110)
+    await page.mouse.up()
+
+
+async def _dock_metrics(page) -> dict:
+    return await page.evaluate("""() => {
+        const dock = document.getElementById('appDock').getBoundingClientRect();
+        const items = [...document.querySelectorAll('#appDock .dock-item')].map((b) => {
+            const r = b.getBoundingClientRect();
+            return { id: b.dataset.appId, x: r.x, y: r.y, w: r.width, h: r.height, bottom: r.bottom };
+        });
+        return { dock: { x: dock.x, y: dock.y, w: dock.width, h: dock.height }, items };
+    }""")
+
+
+def _dock_snapped(metrics: dict) -> tuple[bool, str]:
+    items = metrics["items"]
+    if not items:
+        return True, "empty"
+    ys = [round(it["y"], 1) for it in items]
+    bs = [round(it["bottom"], 1) for it in items]
+    gaps = [round(items[i + 1]["x"] - (items[i]["x"] + items[i]["w"]), 1) for i in range(len(items) - 1)]
+    ok = (max(ys) - min(ys) <= 1.2) and (max(bs) - min(bs) <= 1.2) and (not gaps or max(gaps) - min(gaps) <= 1.2)
+    return ok, f"y={ys} bottom={bs} gaps={gaps}"
+
+
+async def exercise_app_drawer(page, mode: str, shot_dir: Path, shot_prefix: str, check, mobile: bool = False) -> None:
+    """Phone-style side app drawer + drag-to-dock shortcuts + magnetic snapping.
+
+    Covers: sliding drawer open/close (click + swipe), dragging modules out to
+    the dock (with live insertion marker), snapping alignment, reorder, drag-out
+    removal, localStorage persistence across reload, and legacy HUD id compat.
+    """
+    if not mobile:
+        await _release_pointer_lock(page)
+    tag = f"[{mode}/app-drawer]" if not mobile else f"[mobile-app-drawer/{mode}]"
+    check(f"{tag} side tab + bottom dock visible", await page.is_visible("#appDrawerTab") and await page.is_visible("#appDock"))
+    legacy = await page.evaluate("""() => ['btnSlLogin','btnExtensions','btnPocket','extCount','slBadge','pocketLabel','pocketState']
+        .map(id => !!document.getElementById(id))""")
+    check(f"{tag} default dock keeps legacy shortcut ids (#btnSlLogin/#btnExtensions/#btnPocket + badges)", all(legacy), str(legacy))
+    default_state = await page.evaluate("window.__wvDebug.appDrawer()")
+    check(f"{tag} default dock order sl_login/chat/pocket/extensions",
+          default_state["items"] == ["sl_login", "chat", "pocket", "extensions"] and not default_state["open"],
+          str(default_state["items"]))
+
+    await page.tap("#appDrawerTab") if mobile else await page.click("#appDrawerTab")
+    await _wait_app_drawer(page, True)
+    st_open = await page.evaluate("window.__wvDebug.appDrawer()")
+    check(f"{tag} tab opens sliding drawer with 12 app modules",
+          st_open["open"] is True and await page.locator("#appGrid .app-item").count() == 12 and
+          await page.locator("#appGrid .app-item.pinned").count() == 4, str(st_open["items"]))
+    names = [t.strip() for t in await page.locator("#appGrid .app-name").all_text_contents()]
+    check(f"{tag} drawer lists SL/chat/pocket/ext + snapshot/coords/inventory/AI copilot",
+          all(n in names for n in ["SL 登录", "聊天", "挂机模式", "扩展管理", "拍照快照", "坐标显示", "库存", "AI 副驾"]), str(names))
+    if not mobile:
+        await page.screenshot(path=str(shot_dir / f"{shot_prefix}-app-drawer.png"))
+
+    dock_box = await page.locator("#appDock").bounding_box()
+    if mobile:
+        joy = await page.locator(".joy-base").bounding_box()
+        acts = await page.locator(".touch-actions").bounding_box()
+        drw = await page.locator("#appDrawer").bounding_box()
+        check(f"{tag} mobile dock sits above joystick/touch buttons",
+              dock_box["y"] + dock_box["height"] <= min(joy["y"], acts["y"]) + 2,
+              f"dockBottom={dock_box['y'] + dock_box['height']:.1f} joyTop={joy['y']:.1f} actsTop={acts['y']:.1f}")
+        check(f"{tag} mobile drawer stops above dock (dock stays visible as drop target)",
+              drw["y"] + drw["height"] <= dock_box["y"] + 2,
+              f"drawerBottom={drw['y'] + drw['height']:.1f} dockTop={dock_box['y']:.1f}")
+
+    # ---- drag a module out of the drawer onto the dock ----
+    src = await page.locator('.app-item[data-app-id="snapshot"]').bounding_box()
+    drop_x = dock_box["x"] + dock_box["width"] + 10
+    drop_y = dock_box["y"] + dock_box["height"] / 2
+    await page.mouse.move(src["x"] + src["width"] / 2, src["y"] + src["height"] / 2)
+    await page.mouse.down()
+    await page.mouse.move(src["x"] + src["width"] / 2 - 24, src["y"] + src["height"] / 2 + 12, steps=5)
+    await page.wait_for_timeout(90)
+    dragging = await page.evaluate("window.__wvDebug.appDrawer().dragging")
+    ghost_visible = await page.locator(".app-drag-ghost").count() == 1
+    await page.mouse.move(drop_x, drop_y, steps=12)
+    await page.wait_for_timeout(120)
+    marker_visible = await page.is_visible("#dockInsertMarker")
+    dock_active = await page.evaluate("document.getElementById('appDock').classList.contains('drop-active')")
+    check(f"{tag} dragging module shows floating ghost + dock indicator + insertion marker",
+          dragging and ghost_visible and marker_visible and dock_active,
+          f"dragging={dragging} ghost={ghost_visible} marker={marker_visible} active={dock_active}")
+    await page.mouse.up()
+    await _wait_dock_anim(page)
+    st_add = await page.evaluate("window.__wvDebug.appDrawer()")
+    last = st_add.get("lastSnap") or {}
+    check(f"{tag} drop onto dock pins shortcut + records snap animation",
+          st_add["items"] == ["sl_login", "chat", "pocket", "extensions", "snapshot"] and
+          last.get("action") == "add" and last.get("moduleId") == "snapshot" and last.get("index") == 4,
+          str(last))
+    pinned = await page.evaluate("document.querySelector('.app-item[data-app-id=\"snapshot\"]').classList.contains('pinned')")
+    check(f"{tag} pinned module shows check badge in drawer", pinned is True)
+    m1 = await _dock_metrics(page)
+    snapped, m1_detail = _dock_snapped(m1)
+    check(f"{tag} shortcuts snap to a uniform aligned dock row", snapped and len(m1["items"]) == 5, m1_detail)
+    stored = json.loads(await page.evaluate("localStorage.getItem('wv_dock_shortcuts_v1')") or "[]")
+    check(f"{tag} pinned order persisted to localStorage", stored == st_add["items"], str(stored))
+
+    # ---- reorder: drag snapshot shortcut to first slot ----
+    before = await _dock_metrics(page)
+    snap_rect = next(it for it in before["items"] if it["id"] == "snapshot")
+    first_rect = before["items"][0]
+    await _mouse_drag(page, snap_rect["x"] + snap_rect["w"] / 2, snap_rect["y"] + snap_rect["h"] / 2,
+                      first_rect["x"] + 6, first_rect["y"] + first_rect["h"] / 2)
+    await _wait_dock_anim(page)
+    st_reorder = await page.evaluate("window.__wvDebug.appDrawer()")
+    last_re = st_reorder.get("lastSnap") or {}
+    after = await _dock_metrics(page)
+    snapped2, m2_detail = _dock_snapped(after)
+    xs = {it["id"]: it["x"] for it in after["items"]}
+    check(f"{tag} dragging shortcut left reorders and auto-snaps into slot 0",
+          st_reorder["items"][0] == "snapshot" and last_re.get("action") == "reorder" and last_re.get("index") == 0 and
+          xs["snapshot"] < xs["sl_login"] and snapped2,
+          f"order={st_reorder['items']} {m2_detail}")
+    if not mobile:
+        await page.screenshot(path=str(shot_dir / f"{shot_prefix}-app-dock.png"))
+
+    # ---- drag a non-pinned module out but not onto the dock -> cancels ----
+    vp = page.viewport_size
+    coords = await page.locator('.app-item[data-app-id="coords"]').bounding_box()
+    await _mouse_drag(page, coords["x"] + coords["width"] / 2, coords["y"] + coords["height"] / 2,
+                      vp["width"] * 0.35, vp["height"] * 0.35)
+    await page.wait_for_timeout(420)
+    st_cancel = await page.evaluate("window.__wvDebug.appDrawer()")
+    check(f"{tag} dropping a module outside the dock cancels (not pinned, ghost removed)",
+          "coords" not in st_cancel["items"] and await page.locator(".app-drag-ghost").count() == 0,
+          str(st_cancel["items"]))
+
+    # ---- drag a dock shortcut upward out of the dock -> remove ----
+    m3 = await _dock_metrics(page)
+    chat_rect = next(it for it in m3["items"] if it["id"] == "chat")
+    await page.mouse.move(chat_rect["x"] + chat_rect["w"] / 2, chat_rect["y"] + chat_rect["h"] / 2)
+    await page.mouse.down()
+    await page.mouse.move(chat_rect["x"] + chat_rect["w"] / 2, m3["dock"]["y"] - 40, steps=6)
+    await page.wait_for_timeout(100)
+    await page.mouse.move(chat_rect["x"] + chat_rect["w"] / 2, m3["dock"]["y"] - 104, steps=5)
+    await page.wait_for_timeout(100)
+    remove_hint = await page.is_visible("#dockRemoveHint")
+    await page.mouse.up()
+    await page.wait_for_timeout(380)
+    st_remove = await page.evaluate("window.__wvDebug.appDrawer()")
+    last_rm = st_remove.get("lastSnap") or {}
+    chat_pinned = await page.evaluate("document.querySelector('.app-item[data-app-id=\"chat\"]').classList.contains('pinned')")
+    check(f"{tag} dragging shortcut far above dock removes it (remove hint shown)",
+          remove_hint and last_rm.get("action") == "remove" and "chat" not in st_remove["items"] and chat_pinned is False,
+          f"hint={remove_hint} last={last_rm}")
+    stored2 = json.loads(await page.evaluate("localStorage.getItem('wv_dock_shortcuts_v1')") or "[]")
+    check(f"{tag} removal persisted", stored2 == st_remove["items"], str(stored2))
+
+    # ---- click a drawer module executes it; drawer closes ----
+    await page.click('.app-item[data-app-id="coords"]')
+    await _wait_app_drawer(page, False)
+    coords_off = await page.evaluate("getComputedStyle(document.getElementById('hudPos')).display")
+    if not mobile:
+        await _release_pointer_lock(page)
+        await page.click("#appDrawerTab")
+        await _wait_app_drawer(page, True)
+        await page.click('.app-item[data-app-id="coords"]')
+        await _wait_app_drawer(page, False)
+        coords_on = await page.evaluate("getComputedStyle(document.getElementById('hudPos')).display")
+        check(f"{tag} clicking drawer app executes action (coords toggle) and closes drawer",
+              coords_off == "none" and coords_on != "none", f"{coords_off} -> {coords_on}")
+    else:
+        check(f"{tag} tapping drawer app executes action (coords toggle) and closes drawer", coords_off == "none", coords_off)
+        await page.tap("#appDrawerTab")
+        await _wait_app_drawer(page, True)
+        await page.tap('.app-item[data-app-id="coords"]')
+        await _wait_app_drawer(page, False)
+
+    if not mobile:
+        # ---- swipe gestures: header drag right closes, tab drag left opens ----
+        await _release_pointer_lock(page)
+        await page.click("#appDrawerTab")
+        await _wait_app_drawer(page, True)
+        head = await page.locator(".app-drawer-head").bounding_box()
+        await _mouse_drag(page, head["x"] + 40, head["y"] + head["height"] / 2,
+                          head["x"] + 240, head["y"] + head["height"] / 2)
+        await _wait_app_drawer(page, False)
+        closed_by_swipe = not (await page.evaluate("window.__wvDebug.appDrawer().open"))
+        await _release_pointer_lock(page)  # closeDrawer re-locks the mouse for first-person play
+        tab = await page.locator("#appDrawerTab").bounding_box()
+        await _mouse_drag(page, tab["x"] + tab["width"] / 2, tab["y"] + tab["height"] / 2,
+                          tab["x"] - 190, tab["y"] + tab["height"] / 2)
+        await _wait_app_drawer(page, True)
+        opened_by_swipe = await page.evaluate("window.__wvDebug.appDrawer().open")
+        check(f"{tag} sliding drawer supports swipe: drag header right closes, drag tab left opens",
+              closed_by_swipe and opened_by_swipe, f"closed={closed_by_swipe} opened={opened_by_swipe}")
+        # ---- Esc closes the drawer ----
+        await page.keyboard.press("Escape")
+        await _wait_app_drawer(page, False)
+        check(f"{tag} Esc closes app drawer", not (await page.evaluate("window.__wvDebug.appDrawer().open")))
+
+        # ---- persistence across reload + restore defaults ----
+        expected_persist = st_remove["items"]
+        await page.reload(wait_until="load")
+        await page.wait_for_selector("#hud:not(.hidden)", timeout=40000)
+        await page.wait_for_timeout(700)
+        st_reload = await page.evaluate("window.__wvDebug.appDrawer()")
+        pinned_reload = await page.evaluate("[...document.querySelectorAll('#appGrid .app-item.pinned')].map(e => e.dataset.appId)")
+        check(f"{tag} dock shortcuts persist across page reload; removed chat stays gone",
+              st_reload["items"] == expected_persist and set(pinned_reload) == set(expected_persist),
+              f"items={st_reload['items']} pinned={pinned_reload}")
+        await page.evaluate("localStorage.removeItem('wv_dock_shortcuts_v1')")
+        await page.reload(wait_until="load")
+        await page.wait_for_selector("#hud:not(.hidden)", timeout=40000)
+        await page.wait_for_timeout(650)
+        st_reset = await page.evaluate("window.__wvDebug.appDrawer()")
+        check(f"{tag} clearing storage restores default dock for normal use",
+              st_reset["items"] == ["sl_login", "chat", "pocket", "extensions"], str(st_reset["items"]))
+    else:
+        # drawer is already closed after the second coords toggle; capture the
+        # mobile dock row with the newly pinned/snapped snapshot shortcut.
+        await _wait_app_drawer(page, False)
+        await page.wait_for_timeout(250)
+        await page.screenshot(path=str(shot_dir / f"{shot_prefix}-app-dock.png"))
+
+
 async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, check, sl_mock=None) -> None:
     """Drive the five Player-mode features on an already-loaded page."""
     await page.wait_for_selector("#hud:not(.hidden)", timeout=40000)
@@ -155,6 +408,7 @@ async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, che
     await exercise_native_menu(page, mode, shot_dir, shot_prefix, check)
     if mode == "host" and sl_mock is not None:
         await exercise_sl_login(page, shot_dir, shot_prefix, check, sl_mock)
+    await exercise_app_drawer(page, mode, shot_dir, shot_prefix, check)
 
     # ---- Pocket Mode (#4): stop 3D rendering, keep connection/chat alive ----
     await page.evaluate("document.getElementById('view').focus?.()")
@@ -771,7 +1025,7 @@ async def exercise_multiclient(browser, host_url: str, shot_dir: Path, check) ->
     page_b.on("pageerror", lambda e: errs_b.append(str(e)))
     await page_b.goto(host_url, wait_until="load")
     await page_b.wait_for_selector("#hud:not(.hidden)", timeout=40000)
-    await page_b.wait_for_selector("#sessionBanner:not(.hidden)", timeout=10000)
+    await page_b.wait_for_function("() => { const e = document.getElementById('sessionBanner'); return e && !e.classList.contains('hidden') && e.textContent.trim().length > 0; }", timeout=10000)
     await page_b.wait_for_function("window.__wvDebug.role() === 'standby'", timeout=10000)
     b_text = (await page_b.text_content("#sessionBanner")).strip()
     b_badge = (await page_b.text_content("#badgeSession")).strip()
@@ -796,7 +1050,7 @@ async def exercise_multiclient(browser, host_url: str, shot_dir: Path, check) ->
     # 一键接管: second device takes control, first device is demoted with notice.
     await page_b.click("#btnTakeover")
     await page_b.wait_for_function("window.__wvDebug.role() === 'controller'", timeout=6000)
-    await page_a.wait_for_selector("#sessionBanner:not(.hidden)", timeout=6000)
+    await page_a.wait_for_function("() => { const e = document.getElementById('sessionBanner'); return e && !e.classList.contains('hidden') && e.textContent.trim().length > 0; }", timeout=6000)
     await page_a.wait_for_function("window.__wvDebug.role() === 'standby'", timeout=6000)
     a_text = (await page_a.text_content("#sessionBanner")).strip()
     check("[multi] takeover promotes second device; old device shows standby banner",
@@ -836,7 +1090,7 @@ async def exercise_multiclient(browser, host_url: str, shot_dir: Path, check) ->
     page_c.on("pageerror", lambda e: errs_c.append(str(e)))
     await page_c.goto(host_url + "?spectate=1", wait_until="load")
     await page_c.wait_for_selector("#hud:not(.hidden)", timeout=40000)
-    await page_c.wait_for_selector("#sessionBanner:not(.hidden)", timeout=10000)
+    await page_c.wait_for_function("() => { const e = document.getElementById('sessionBanner'); return e && !e.classList.contains('hidden') && e.textContent.trim().length > 0; }", timeout=10000)
     await page_c.wait_for_function("window.__wvDebug.role() === 'spectate'", timeout=10000)
     c_text = (await page_c.text_content("#sessionBanner")).strip()
     check("[multi] ?spectate=1 opens as read-only spectator (banner + badge)",
@@ -991,6 +1245,7 @@ async def run(args) -> int:
             await mobile.wait_for_function(f"window.__wvDebug.frames() > {mf2}", timeout=5000)
             check(f"[{mobile_mode}] mobile tap resumes rendering", (await mobile.evaluate("window.__wvDebug.pocket()")) is False)
             await mobile.wait_for_timeout(300)
+            await exercise_app_drawer(mobile, mobile_mode, shot_dir, "player-mobile", check, mobile=True)
             await mobile.screenshot(path=str(shot_dir / "player-mobile.png"))
             await mobile.close()
 

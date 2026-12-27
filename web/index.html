@@ -41,16 +41,29 @@
       <span class="k">状态</span><span id="hudState" class="v">—</span>
       <span class="k">帧率</span><span id="hudFps" class="v">—</span>
     </div>
-    <button id="btnSlLogin" class="hud-ext-btn hud-sl-btn" type="button" title="Second Life 登录（真实 SL 网关：登录 → 区域入区）">
-      <span class="hud-ext-icon">🌐</span> SL 登录 <span id="slBadge" class="ext-count">未登录</span>
-    </button>
-    <button id="btnExtensions" class="hud-ext-btn" type="button" title="扩展管理（SL 模块）">
-      <span class="hud-ext-icon">🧩</span> 扩展 <span id="extCount" class="ext-count">—</span>
-    </button>
-    <button id="btnPocket" class="hud-ext-btn hud-pocket-btn" type="button" title="挂机模式（H）：停止 3D 渲染，保持聊天/连接">
-      <span class="hud-ext-icon">💤</span> <span id="pocketLabel">挂机模式</span> <span id="pocketState" class="ext-count">GPU 0</span>
-    </button>
   </div>
+
+  <!-- Phone-style side app drawer (function modules) + bottom shortcut dock -->
+  <button id="appDrawerTab" class="app-drawer-tab" type="button" aria-label="打开功能模块面板" aria-expanded="false" title="应用面板：拖出模块到底部快捷栏">
+    <span class="app-drawer-tab-icon">⊞</span>
+    <span class="app-drawer-tab-text">应用</span>
+  </button>
+  <aside id="appDrawer" class="app-drawer" aria-label="功能模块面板" aria-hidden="true">
+    <div class="app-drawer-head">
+      <div>
+        <div class="app-drawer-title">功能模块</div>
+        <div class="app-drawer-sub">拖出模块到底部 → 自动吸附成快捷方式</div>
+      </div>
+      <button id="appDrawerClose" class="ext-close" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="app-drawer-body">
+      <div id="appGrid" class="app-grid"></div>
+      <div class="app-drawer-foot">点击图标可执行；拖到底部快捷栏固定；快捷方式左右拖动排序（松手自动吸附），向上拖出可移除。</div>
+    </div>
+  </aside>
+  <div id="appDock" class="app-dock" aria-label="底部快捷方式" role="toolbar"></div>
+  <div id="dockInsertMarker" class="dock-insert-marker hidden" aria-hidden="true"></div>
+  <div id="dockRemoveHint" class="dock-remove-hint hidden" aria-hidden="true">松手移出快捷栏</div>
 
   <!-- Session role banner: read-only spectator link / standby after another device took over -->
   <div id="sessionBanner" class="session-banner hidden" role="status" aria-live="polite">
@@ -88,7 +101,8 @@
         <li><kbd>Enter</kbd> 聊天</li>
         <li><kbd>G</kbd> 扩展管理</li>
         <li><kbd>H</kbd> 挂机模式（停止 3D 渲染）</li>
-        <li><kbd>Esc</kbd> 释放鼠标</li>
+        <li><kbd>应用</kbd> 右侧面板拖出模块到底部快捷栏</li>
+        <li><kbd>Esc</kbd> 释放鼠标 / 关闭面板</li>
       </ul>
     </div>
   </div>

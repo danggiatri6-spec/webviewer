@@ -93,7 +93,7 @@ html, body {
   background: rgba(246, 173, 85, 0.92); color: #221300; font-weight: 600;
 }
 .toast {
-  position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 30;
+  position: absolute; bottom: 96px; left: 50%; transform: translateX(-50%); z-index: 55;
   max-width: 86vw; padding: 10px 16px; border-radius: 10px; font-size: 13px; text-align: center;
   background: rgba(40, 14, 14, 0.92); border: 1px solid rgba(252, 129, 129, 0.5); color: #ffd9d9;
 }
@@ -133,7 +133,7 @@ html, body {
 }
 
 .hint {
-  position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); z-index: 14;
+  position: absolute; left: 50%; bottom: 146px; transform: translateX(-50%); z-index: 14;
   max-width: 92vw; padding: 6px 14px; border-radius: 999px;
   background: rgba(10, 16, 22, 0.62); border: 1px solid rgba(255, 255, 255, 0.14);
   font-size: 12px; color: #dbe7f0; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -196,9 +196,10 @@ html, body {
 .touch-actions button { width: 54px; height: 54px; font-size: 13px; }
 
 @media (max-width: 640px) {
-  .chat { left: 10px; bottom: 172px; width: min(300px, 86vw); }
+  .chat { left: 10px; bottom: 250px; width: min(300px, 86vw); }
   .chat-log { max-height: 96px; }
   .hint { bottom: 250px; font-size: 11px; }
+  .toast { bottom: 286px; }
   .touch-actions { right: 14px; bottom: 22px; max-width: 180px; gap: 8px; }
   .touch-actions button { width: 50px; height: 50px; font-size: 12px; }
 }
@@ -433,13 +434,17 @@ body[data-role="spectate"] .hud-pocket-btn, body[data-role="standby"] .hud-pocke
 /* Native "Hide UI" (View.ToggleUI) — keeps only the native menu bar + toast */
 body.hud-ui-hidden #hud, body.hud-ui-hidden #chatPanel, body.hud-ui-hidden #hint,
 body.hud-ui-hidden #crosshair, body.hud-ui-hidden #prompt, body.hud-ui-hidden #touchUi,
-body.hud-ui-hidden #sessionBanner { display: none !important; }
+body.hud-ui-hidden #sessionBanner, body.hud-ui-hidden #appDock,
+body.hud-ui-hidden #appDrawer, body.hud-ui-hidden #appDrawerTab { display: none !important; }
 
 /* Native "Coordinates" toggle (World → Show → Coordinates) */
 body.hud-hide-coords #hudPos, body.hud-hide-coords #hudPosK { display: none; }
 
-/* Non-controller roles never see action menus */
-body[data-role="spectate"] .native-menu, body[data-role="standby"] .native-menu { display: none !important; }
+/* Non-controller roles never see action menus or the app launcher */
+body[data-role="spectate"] .native-menu, body[data-role="standby"] .native-menu,
+body[data-role="spectate"] #appDock, body[data-role="standby"] #appDock,
+body[data-role="spectate"] #appDrawer, body[data-role="standby"] #appDrawer,
+body[data-role="spectate"] #appDrawerTab, body[data-role="standby"] #appDrawerTab { display: none !important; }
 
 @media (max-width: 720px) {
   .nm-note { display: none; }
@@ -510,4 +515,211 @@ body[data-role="spectate"] .native-menu, body[data-role="standby"] .native-menu 
 @media (max-width: 640px) {
   .sl-panel { right: 8px; top: 8px; width: calc(100vw - 16px); max-height: calc(100% - 16px); }
   .sl-actions button { flex: 1; padding: 10px 8px; }
+}
+
+
+/* ---- Phone-style side app drawer + bottom shortcut dock ---- */
+.app-dock {
+  position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+  z-index: 34; display: flex; align-items: flex-end; gap: 8px;
+  padding: 7px 10px; max-width: min(680px, calc(100vw - 24px));
+  overflow-x: auto; overflow-y: visible; scrollbar-width: none;
+  background: rgba(8, 14, 20, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 20px;
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45);
+  touch-action: pan-x;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.app-dock::-webkit-scrollbar { display: none; }
+.app-dock.drop-active {
+  border-color: rgba(79, 209, 197, 0.72);
+  box-shadow: 0 0 0 2px rgba(79, 209, 197, 0.16), 0 12px 34px rgba(0, 0, 0, 0.5);
+}
+.app-dock.remove-active {
+  border-color: rgba(252, 129, 129, 0.8);
+  background: rgba(40, 14, 14, 0.78);
+  box-shadow: 0 0 0 2px rgba(252, 129, 129, 0.16), 0 12px 34px rgba(0, 0, 0, 0.5);
+}
+.dock-empty {
+  padding: 14px 18px; color: var(--muted); font-size: 12px; white-space: nowrap;
+  border: 1px dashed rgba(255, 255, 255, 0.22); border-radius: 14px;
+}
+.dock-item {
+  position: relative; flex: 0 0 auto; width: 58px;
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 0; background: none; border: none; color: var(--text);
+  cursor: pointer; font-family: inherit; touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.dock-icon {
+  position: relative; width: 46px; height: 46px; border-radius: 14px;
+  display: flex; align-items: center; justify-content: center; font-size: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 4px 12px rgba(0, 0, 0, 0.32);
+  transition: transform 0.16s cubic-bezier(0.2, 0.9, 0.25, 1.3), box-shadow 0.16s ease;
+}
+.dock-item:hover .dock-icon { transform: translateY(-2px) scale(1.04); }
+.dock-item.active .dock-icon {
+  box-shadow: 0 0 0 2px var(--accent), inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+.dock-label {
+  max-width: 64px; font-size: 10.5px; line-height: 1.2; color: #dbe7f0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+.dock-badge {
+  position: absolute; right: -10px; bottom: -7px; max-width: 54px;
+  padding: 1px 5px; border-radius: 999px; font-size: 8.5px; line-height: 1.35;
+  font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  background: rgba(8, 14, 20, 0.94); border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #cfe0ee; text-shadow: none;
+}
+.dock-badge.sl-on { background: rgba(99, 179, 237, 0.24); color: #cfe6ff; border-color: rgba(99, 179, 237, 0.5); }
+.dock-badge.sl-in { background: rgba(79, 209, 197, 0.26); color: #9ff0e7; border-color: rgba(79, 209, 197, 0.55); }
+.dock-dragging-source { opacity: 0.22; }
+.app-dock.drop-active .dock-item { transition: transform 0.16s cubic-bezier(0.2, 0.9, 0.25, 1.3); }
+
+.app-drawer-tab {
+  position: fixed; right: 0; top: 46%; transform: translateY(-50%);
+  z-index: 35; display: flex; flex-direction: column; align-items: center; gap: 5px;
+  width: 30px; padding: 12px 0; border-radius: 14px 0 0 14px;
+  background: rgba(9, 15, 22, 0.84); color: #dff5f2;
+  border: 1px solid rgba(255, 255, 255, 0.18); border-right: none;
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  box-shadow: -6px 6px 20px rgba(0, 0, 0, 0.35);
+  cursor: pointer; font-family: inherit; touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.app-drawer-tab:hover, .app-drawer-tab.active {
+  background: rgba(79, 209, 197, 0.24); border-color: rgba(79, 209, 197, 0.55);
+  box-shadow: -6px 6px 24px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(79, 209, 197, 0.25);
+}
+.app-drawer-tab-icon { font-size: 16px; line-height: 1; }
+.app-drawer-tab-text { font-size: 10px; writing-mode: vertical-rl; letter-spacing: 2px; }
+
+.app-drawer {
+  position: fixed; right: 0; top: 42px; bottom: 106px; z-index: 33;
+  width: min(340px, 88vw); display: flex; flex-direction: column;
+  background: rgba(9, 15, 22, 0.93);
+  border: 1px solid rgba(255, 255, 255, 0.15); border-right: none;
+  border-radius: 18px 0 0 18px;
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: -12px 18px 40px rgba(0, 0, 0, 0.45);
+  transform: translateX(108%); opacity: 0.55; visibility: hidden; pointer-events: none;
+  transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.22, 1), opacity 0.2s ease, visibility 0s linear 0.28s;
+}
+.app-drawer.open {
+  transform: translateX(0); opacity: 1; visibility: visible; pointer-events: auto;
+  transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.22, 1), opacity 0.2s ease, visibility 0s;
+}
+.app-drawer.dragging { transition: none !important; }
+.app-drawer.app-disabled { visibility: hidden !important; pointer-events: none !important; }
+.app-drawer-head {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 14px 12px 10px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: grab; touch-action: none;
+}
+.app-drawer-head:active { cursor: grabbing; }
+.app-drawer-title { font-size: 15px; font-weight: 700; color: #fff; }
+.app-drawer-sub { margin-top: 3px; font-size: 11px; color: var(--muted); line-height: 1.4; }
+.app-drawer-head .ext-close { flex: 0 0 auto; margin-left: auto; }
+.app-drawer-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 12px 12px 12px 14px; overscroll-behavior: contain;
+}
+.app-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 4px; }
+.app-item {
+  position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 6px 2px 5px; border-radius: 14px; border: 1px solid transparent;
+  background: transparent; color: var(--text); cursor: grab; font-family: inherit;
+  touch-action: none; -webkit-tap-highlight-color: transparent;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+.app-item:hover { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.1); }
+.app-item:active { cursor: grabbing; transform: scale(0.96); }
+.app-icon {
+  position: relative; width: 50px; height: 50px; border-radius: 16px;
+  display: flex; align-items: center; justify-content: center; font-size: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 14px rgba(0, 0, 0, 0.28);
+}
+.app-item.pinned .app-icon {
+  box-shadow: 0 0 0 2px rgba(79, 209, 197, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 6px 14px rgba(0, 0, 0, 0.3);
+}
+.app-item.pinned .app-icon::after {
+  content: '✓'; position: absolute; right: -5px; top: -5px;
+  width: 17px; height: 17px; border-radius: 50%;
+  background: var(--accent); color: #061113; font-size: 11px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.app-badge { right: -9px !important; bottom: -6px !important; max-width: 48px; font-size: 8px !important; }
+.app-name {
+  max-width: 78px; font-size: 11.5px; line-height: 1.25; color: #e6eef5;
+  text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.app-desc {
+  max-width: 78px; font-size: 9px; line-height: 1.3; color: var(--muted);
+  text-align: center; overflow: hidden; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.app-drawer-foot {
+  margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255, 255, 255, 0.09);
+  color: var(--muted); font-size: 10.5px; line-height: 1.5;
+}
+
+.app-drag-ghost {
+  position: fixed; z-index: 80; pointer-events: none;
+  transform: translate(-50%, -50%) scale(1.06);
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  filter: drop-shadow(0 14px 18px rgba(0, 0, 0, 0.48));
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+.app-drag-ghost .ghost-icon {
+  width: 54px; height: 54px; border-radius: 17px; display: flex; align-items: center; justify-content: center;
+  font-size: 26px; border: 2px solid rgba(255, 255, 255, 0.6);
+}
+.app-drag-ghost .ghost-label {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  background: rgba(8, 14, 20, 0.9); color: #e6eef5; white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.app-drag-ghost.over-dock { transform: translate(-50%, -50%) scale(0.9); }
+.app-drag-ghost.over-dock .ghost-icon {
+  border-color: var(--accent); box-shadow: 0 0 0 4px rgba(79, 209, 197, 0.28);
+}
+.app-drag-ghost.remove { transform: translate(-50%, -50%) scale(0.8) rotate(-6deg); opacity: 0.72; }
+.app-drag-ghost.returning { transition: none; }
+
+.dock-insert-marker {
+  position: fixed; z-index: 79; width: 4px; border-radius: 4px; pointer-events: none;
+  background: linear-gradient(to bottom, #9ff0e7, #4fd1c5);
+  box-shadow: 0 0 12px rgba(79, 209, 197, 0.9);
+  transition: left 0.12s ease, top 0.12s ease, height 0.12s ease;
+}
+.dock-remove-hint {
+  position: fixed; left: 50%; bottom: 104px; transform: translateX(-50%);
+  z-index: 78; padding: 6px 12px; border-radius: 999px; pointer-events: none;
+  background: rgba(60, 18, 18, 0.94); border: 1px solid rgba(252, 129, 129, 0.55);
+  color: #ffd9d9; font-size: 11.5px; white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .app-dock { bottom: 172px; padding: 6px 8px; gap: 6px; border-radius: 18px; max-width: calc(100vw - 16px); }
+  .dock-item { width: 50px; gap: 3px; }
+  .dock-icon { width: 40px; height: 40px; font-size: 20px; border-radius: 12px; }
+  .dock-label { font-size: 9px; max-width: 54px; }
+  .dock-badge { font-size: 8px; padding: 0 4px; right: -8px; bottom: -6px; max-width: 46px; }
+  .app-drawer { top: 40px; bottom: 250px; width: min(330px, 92vw); border-radius: 16px 0 0 16px; }
+  .app-drawer-head { padding: 11px 10px 8px 13px; }
+  .app-drawer-body { padding: 10px 9px 10px 11px; }
+  .app-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 2px; }
+  .app-icon { width: 44px; height: 44px; font-size: 21px; border-radius: 14px; }
+  .app-name { font-size: 10.5px; max-width: 68px; }
+  .app-desc { display: none; }
+  .app-drawer-foot { font-size: 10px; }
+  .app-drawer-tab { top: 42%; width: 28px; padding: 10px 0; }
+  .dock-remove-hint { bottom: 252px; }
 }

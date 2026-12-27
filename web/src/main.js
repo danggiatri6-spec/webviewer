@@ -17,6 +17,7 @@ import { Hud } from './ui/hud.js';
 import { ExtensionsPanel } from './extensions.js';
 import { NativeMenuBar } from './ui/native_menu.js';
 import { SlLoginPanel } from './sl_login.js';
+import { AppDock } from './ui/app_dock.js';
 
 const hud = new Hud();
 const canvas = document.getElementById('view');
@@ -103,6 +104,7 @@ async function boot() {
   // Recent chat transcript kept for the read-only AI copilot context (last 60 lines).
   const recentChat = [];
   let slLogin = null; // real SL login panel (host /sl-api proxy → local gateway)
+  let appDock = null; // phone-style side app drawer + bottom shortcut dock
   const extensions = new ExtensionsPanel({
     token: TOKEN,
     standalone,
@@ -117,6 +119,7 @@ async function boot() {
       document.getElementById('btnExtensions')?.classList.toggle('active', open);
       if (open) {
         if (slLogin?.isOpen()) slLogin.close();
+        if (appDock?.isDrawerOpen()) appDock.closeDrawer();
         if (document.pointerLockElement) document.exitPointerLock();
         input.setEnabled(false);
         hud.setPromptVisible(false);
@@ -136,6 +139,7 @@ async function boot() {
       document.getElementById('btnSlLogin')?.classList.toggle('active', open);
       if (open) {
         if (extensions.isOpen) extensions.setOpen(false);
+        if (appDock?.isDrawerOpen()) appDock.closeDrawer();
         if (chatOpen) closeChat();
         if (document.pointerLockElement) document.exitPointerLock();
         input.setEnabled(false);
@@ -148,6 +152,45 @@ async function boot() {
     },
   });
   if (standalone) slLogin.setAvailable(false);
+
+  function runAppModule(id) {
+    switch (id) {
+      case 'sl_login': slLogin?.toggle(); break;
+      case 'extensions': extensions.toggle(); break;
+      case 'pocket': if (pocketMode) exitPocket(); else enterPocket(false); break;
+      case 'chat': if (chatOpen) closeChat(); else openChat(); break;
+      case 'snapshot': takeSnapshot(); break;
+      case 'coords': document.body.classList.toggle('hud-hide-coords'); break;
+      case 'hide_ui': toggleUiHidden(); break;
+      case 'inventory': extensions.openAndEnable('inventory', 'Inventory'); break;
+      case 'social': extensions.openAndEnable('social', 'Social'); break;
+      case 'marketplace': extensions.openAndEnable('marketplace', 'Marketplace（本地沙盒演示）'); break;
+      case 'media': extensions.openAndEnable('media', 'Media'); break;
+      case 'ai-copilot': extensions.openAndEnable('ai-copilot', 'AI 副驾'); break;
+      default: break;
+    }
+  }
+
+  appDock = new AppDock({
+    onAction: (id) => {
+      try { runAppModule(id); } catch (err) { hud.toast(`模块执行失败：${err.message || err}`, 3200); }
+    },
+    onOpenChange: (open) => {
+      if (open) {
+        if (extensions.isOpen) extensions.setOpen(false);
+        if (slLogin?.isOpen()) slLogin.close();
+        if (chatOpen) closeChat();
+        if (document.pointerLockElement) document.exitPointerLock();
+        input.setEnabled(false);
+        hud.setPromptVisible(false);
+        hud.setHint('');
+      } else {
+        refreshInputEnabled();
+        if (ready && started && canControl() && !input.isTouch && !input.pointerLocked && !uiBusy()) input.requestPointerLock();
+      }
+    },
+  });
+
   if (standalone) hud.setExtCount(null);
   else extensions.prime();
 
@@ -180,6 +223,7 @@ async function boot() {
   let controllerClientId = '';
   let nativeMenu = null; // SL/Firestorm native menu bar (reused menu_viewer.xml tree)
   let snapshotCount = 0; // World → Take Snapshot counter (debug/e2e)
+  appDock.setVisible(myRole === 'controller');
 
   const chatForm = document.getElementById('chatForm');
   const chatInput = document.getElementById('chatInput');
@@ -194,7 +238,7 @@ async function boot() {
   const payCancel = document.getElementById('payCancel');
 
   function uiBusy() {
-    return chatOpen || !!payTarget || extensions.isOpen || !!slLogin?.isOpen();
+    return chatOpen || !!payTarget || extensions.isOpen || !!slLogin?.isOpen() || !!appDock?.isDrawerOpen();
   }
 
   const canControl = () => myRole === 'controller';
@@ -237,12 +281,14 @@ async function boot() {
     if (myRole !== 'controller') {
       if (document.pointerLockElement) document.exitPointerLock();
       if (chatOpen) closeChat();
+      if (appDock?.isDrawerOpen()) appDock.closeDrawer();
       if (payTarget) {
         payTarget = null;
         payModal.classList.add('hidden');
       }
     }
     nativeMenu?.setVisible(started && myRole === 'controller');
+    appDock?.setVisible(myRole === 'controller');
     refreshInputEnabled();
     if (prev !== 'controller' && myRole === 'controller' && ready && started && !pocketMode &&
         !input.isTouch && !uiBusy()) {
@@ -296,20 +342,17 @@ async function boot() {
     } else if (e.key === 'Escape' && slLogin?.isOpen()) {
       e.preventDefault();
       slLogin.close();
+    } else if (e.key === 'Escape' && appDock?.isDrawerOpen()) {
+      e.preventDefault();
+      appDock.closeDrawer();
     } else if (e.key === 'Escape' && extensions.isOpen) {
       e.preventDefault();
       extensions.setOpen(false);
     }
   });
-  document.getElementById('btnExtensions').addEventListener('click', () => {
-    extensions.toggle();
-  });
-  document.getElementById('btnSlLogin')?.addEventListener('click', () => {
-    slLogin?.toggle();
-  });
-  // While the pointer is locked the HUD button is unreachable: G opens the panel.
+  // While the pointer is locked the HUD buttons are unreachable: G opens the panel.
   document.addEventListener('keydown', (e) => {
-    if (e.code !== 'KeyH' || e.repeat || e.altKey || e.ctrlKey || e.metaKey || !started || chatOpen || payTarget || slLogin?.isOpen()) return;
+    if (e.code !== 'KeyH' || e.repeat || e.altKey || e.ctrlKey || e.metaKey || !started || chatOpen || payTarget || slLogin?.isOpen() || appDock?.isDrawerOpen()) return;
     const typingH = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
     if (typingH) return;
     e.preventDefault();
@@ -317,7 +360,7 @@ async function boot() {
     else if (!extensions.isOpen) enterPocket(false);
   });
   document.addEventListener('keydown', (e) => {
-    if (e.code !== 'KeyG' || e.repeat || !started || chatOpen || payTarget || slLogin?.isOpen()) return;
+    if (e.code !== 'KeyG' || e.repeat || !started || chatOpen || payTarget || slLogin?.isOpen() || appDock?.isDrawerOpen()) return;
     const typing = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
     if (typing) return;
     if (extensions.isOpen || input.pointerLocked || (ready && started)) {
@@ -346,6 +389,7 @@ async function boot() {
     input.setEnabled(false);
     if (document.pointerLockElement) document.exitPointerLock();
     if (extensions.isOpen) extensions.setOpen(false);
+    if (appDock?.isDrawerOpen()) appDock.closeDrawer();
     if (chatOpen) closeChat();
     hud.setHint('');
     hud.setPromptVisible(false);
@@ -367,10 +411,6 @@ async function boot() {
     if (ready && started && canControl() && !input.isTouch && !uiBusy()) input.requestPointerLock();
   }
 
-  document.getElementById('btnPocket')?.addEventListener('click', () => {
-    if (pocketMode) exitPocket();
-    else enterPocket(false);
-  });
   document.getElementById('pocketOverlay')?.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     exitPocket();
@@ -915,6 +955,7 @@ async function boot() {
     nativeMenuVisible: () => !!nativeMenu?.isVisible(),
     slState: () => document.body.dataset.slState || 'logged_out',
     slPanelOpen: () => !!slLogin?.isOpen(),
+    appDrawer: () => appDock?.state() || { visible: false, open: false, items: [] },
   };
   startRenderLoop();
 

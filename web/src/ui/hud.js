@@ -96,15 +96,17 @@ export class Hud {
   }
 
   // Extension badge: "running/total" from GET /api/extensions; null in standalone mode.
+  // Updates both the bottom-dock shortcut badge and the drawer app-card badge.
   setExtCount(data) {
-    if (!this.extCount) return;
-    if (!data || !Array.isArray(data.extensions)) {
-      this.extCount.textContent = '—';
-      return;
+    const els = document.querySelectorAll('#extCount, .js-ext-count');
+    if (!els.length) return;
+    let text = '—';
+    if (data && Array.isArray(data.extensions)) {
+      const total = data.extensions.length;
+      const running = data.extensions.filter((e) => e.state === 'running' || e.state === 'starting').length;
+      text = `${running}/${total}`;
     }
-    const total = data.extensions.length;
-    const running = data.extensions.filter((e) => e.state === 'running' || e.state === 'starting').length;
-    this.extCount.textContent = `${running}/${total}`;
+    for (const el of els) el.textContent = text;
   }
 
   setNet(kind) {
@@ -186,9 +188,14 @@ export class Hud {
   setPocket(active, auto = false) {
     document.body.classList.toggle('pocket-mode', !!active);
     this.pocketOverlay?.classList.toggle('hidden', !active);
-    this.btnPocket?.classList.toggle('active', !!active);
-    if (this.pocketState) this.pocketState.textContent = active ? (auto ? '自动' : '省电中') : 'GPU 0';
-    if (this.pocketLabel) this.pocketLabel.textContent = active ? '恢复画面' : '挂机模式';
+    // Dock shortcuts are rebuilt when the user reorders/pins modules, so look
+    // up the current shortcut nodes instead of caching them at construction.
+    const btn = this.$('btnPocket');
+    const state = this.$('pocketState');
+    const label = this.$('pocketLabel');
+    btn?.classList.toggle('active', !!active);
+    if (state) state.textContent = active ? (auto ? '自动' : '省电中') : 'GPU 0';
+    if (label) label.textContent = active ? '恢复画面' : '挂机模式';
   }
 
   setPocketInfo(text) {
