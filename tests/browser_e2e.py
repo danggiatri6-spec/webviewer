@@ -146,7 +146,88 @@ async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, che
     check(f"[{mode}] Esc closes pay modal, wallet unchanged",
           await page.is_hidden("#payModal") and "990 L$" in (await page.text_content("#hudWallet")))
 
+    await exercise_extensions(page, mode, shot_dir, shot_prefix, check)
     await page.screenshot(path=str(shot_dir / f"{shot_prefix}.png"))
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str, check) -> None:
+    """Edge-extension-style module manager: core modules locked, toggling off kills the sidecar."""
+    if mode == "standalone":
+        check("[standalone] extension badge shows — (no host)", (await page.text_content("#extCount")).strip() == "—")
+        await page.keyboard.press("g")  # G opens the panel even while the pointer is locked
+        await page.wait_for_selector("#extPanel:not(.hidden)", timeout=5000)
+        await page.wait_for_selector(".ext-notice", timeout=5000)
+        notice = await page.text_content(".ext-notice")
+        check("[standalone] panel explains extensions need C++ Host", "需要 C++ Host" in notice, notice[:40])
+        check("[standalone] core modules still listed as locked", await page.locator(".ext-core-row").count() == 7 and
+              await page.locator(".ext-core-row input").count() == 0)
+        check("[standalone] no sidecar cards shown", await page.locator(".ext-card").count() == 0)
+        await page.screenshot(path=str(shot_dir / f"{shot_prefix}-extensions.png"))
+        await page.click("#extClose")
+        await page.wait_for_timeout(250)
+        check("[standalone] close button hides extension panel", await page.is_hidden("#extPanel"))
+        return
+
+    # ---- host mode ----
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/4'", timeout=8000)
+    check("[host] HUD extension badge shows 1/4 running", True)
+    await page.keyboard.press("g")  # G opens the panel even while the pointer is locked
+    await page.wait_for_selector("#extPanel:not(.hidden)", timeout=5000)
+    await page.wait_for_selector('.ext-card[data-ext-id="inventory"]', timeout=5000)
+
+    check("[host] 7 core modules listed and locked (no toggle)", await page.locator(".ext-core-row").count() == 7 and
+          await page.locator(".ext-core-row input").count() == 0 and
+          "必需" in (await page.locator(".ext-core-row").first.text_content()))
+    check("[host] 4 optional extension cards", await page.locator(".ext-card").count() == 4)
+    social_state = (await page.text_content('.ext-card[data-ext-id="social"] .ext-state')).strip()
+    check("[host] autostart extension social is running", social_state == "运行中", social_state)
+    await page.wait_for_function(
+        "document.querySelector('.ext-card[data-ext-id=\"social\"] .ext-detail')?.textContent.includes('接口已连通')",
+        timeout=8000)
+    social_detail = await page.text_content('.ext-card[data-ext-id="social"] .ext-detail')
+    check("[host] running extension summary fetched through host proxy", "好友" in social_detail, social_detail)
+    inv_state = (await page.text_content('.ext-card[data-ext-id="inventory"] .ext-state')).strip()
+    check("[host] stopped extension inventory shows 未启用", inv_state == "未启用", inv_state)
+
+    # toggle ON -> process spawned, PID alive, summary via /ext proxy
+    await page.locator('.ext-card[data-ext-id="inventory"] input[data-role="toggle"]').click()
+    await page.wait_for_selector('.ext-card[data-ext-id="inventory"][data-state="running"]', timeout=9000)
+    await page.wait_for_function(
+        "document.querySelector('.ext-card[data-ext-id=\"inventory\"] .ext-detail')?.textContent.includes('接口已连通')",
+        timeout=8000)
+    inv_pid_text = await page.text_content('.ext-card[data-ext-id="inventory"] .ext-state-detail')
+    inv_pid = int(inv_pid_text.split("PID ")[1].split(" ")[0])
+    inv_detail = await page.text_content('.ext-card[data-ext-id="inventory"] .ext-detail')
+    check("[host] toggle ON spawns inventory sidecar (PID alive)", pid_alive(inv_pid), f"pid {inv_pid} ({inv_pid_text})")
+    check("[host] spawned sidecar summary via host proxy", "件物品" in inv_detail, inv_detail)
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '2/4'", timeout=5000)
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-extensions.png"))
+
+    # toggle OFF -> process group killed, PID gone, card records the killed PID
+    await page.locator('.ext-card[data-ext-id="inventory"] input[data-role="toggle"]').click()
+    await page.wait_for_selector('.ext-card[data-ext-id="inventory"][data-state="stopped"]', timeout=9000)
+    await page.wait_for_timeout(300)
+    inv_state_after = (await page.text_content('.ext-card[data-ext-id="inventory"] .ext-state')).strip()
+    inv_detail_after = await page.text_content('.ext-card[data-ext-id="inventory"] .ext-state-detail')
+    check("[host] toggle OFF shows 已关闭 + killed PID", inv_state_after == "已关闭" and f"原 PID {inv_pid} 已终止" in inv_detail_after,
+          f"{inv_state_after} | {inv_detail_after}")
+    check("[host] sidecar process is really dead after toggle OFF", not pid_alive(inv_pid), f"pid {inv_pid}")
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/4'", timeout=5000)
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-extensions-off.png"))
+
+    await page.click("#extClose")
+    await page.wait_for_timeout(250)
+    check("[host] close button hides extension panel", await page.is_hidden("#extPanel"))
+    # gameplay still works after closing the panel (Esc/pay handled elsewhere; just confirm state visible)
+    check("[host] HUD remains visible after closing panel", await page.is_visible("#hud"))
 
 
 async def run(args) -> int:
@@ -176,7 +257,8 @@ async def run(args) -> int:
             lib_dir = ROOT / "build" / "e2e-library"
             host_proc = subprocess.Popen(
                 [str(host_bin), "--pack", str(ROOT / "demo" / "coastal-demo.inrealm"),
-                 "--web-root", str(ROOT / "web"), "--library", str(lib_dir), "--port", str(port)],
+                 "--web-root", str(ROOT / "web"), "--library", str(lib_dir), "--port", str(port),
+                 "--extensions", str(ROOT / "extensions"), "--ext-log-dir", str(ROOT / "build" / "e2e-ext-logs")],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
             line = host_proc.stdout.readline()
