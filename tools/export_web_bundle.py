@@ -200,9 +200,25 @@ def main() -> int:
         if args.interactions and os.path.isfile(args.interactions):
             shutil.copyfile(args.interactions, os.path.join(args.out, os.path.basename(args.interactions)))
 
+    # WASM shared core inputs: the pack itself + the interactions sidecar.
+    pack_dst_name = "pack.inrealm"
+    shutil.copyfile(args.pack, os.path.join(args.out, pack_dst_name))
+    sidecar_src = args.interactions
+    if not sidecar_src:
+        auto = os.path.splitext(args.pack)[0] + ".interactions.json"
+        if os.path.isfile(auto):
+            sidecar_src = auto
+    sidecar_name = ""
+    if sidecar_src and os.path.isfile(sidecar_src):
+        sidecar_name = os.path.basename(sidecar_src)
+        shutil.copyfile(sidecar_src, os.path.join(args.out, sidecar_name))
+    print(f"  copied {pack_dst_name} ({os.path.getsize(os.path.join(args.out, pack_dst_name))} bytes)"
+          + (f" + {sidecar_name}" if sidecar_name else ""))
+
     bundle = {
         "protocol": "webviewer-player/1",
-        "bundleVersion": 1,
+        "bundleVersion": 2,
+        "wasm": {"core": "../../wasm/wvcore.js", "pack": pack_dst_name, "interactions": sidecar_name},
         "sourcePack": os.path.basename(args.pack),
         "exportedBy": "tools/export_web_bundle.py",
         "note": "Static snapshot for standalone (no-host) local mode. Wallet balance is local/sandbox.",

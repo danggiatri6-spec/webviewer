@@ -59,4 +59,4 @@ Only change made on copy: `#include` lines adjusted to same-directory names. No 
 | Local chat | host `chat` ring (60) | local channel only; no IM/friends/group chat |
 | Avatar / outfit / animation | — | first-person camera only |
 | Creator mode / edit / publish | — | rejected with `read_only` |
-| Mobile web stream gateway / companion sidecar | `webviewer-host --bind 0.0.0.0` + token, or static bundle + `LocalHost` | standalone JS simulation mirrors rules; WASM shared core is future work |
+| Mobile web stream gateway / companion sidecar | `webviewer-host --bind 0.0.0.0` + token, or static bundle + WASM core (`wvcore.wasm`) + `LocalHost` | standalone reuses the same C++ SceneRuntime/PlayerWorld/InteractionMap via Emscripten; JS simulation only as fallback; chat + wallet remain JS |

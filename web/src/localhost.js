@@ -85,9 +85,15 @@ function sanitizeChatText(text, maxBytes) {
 }
 
 export class LocalHost {
-  constructor(bundle, handlers = {}) {
+  constructor(bundle, handlers = {}, core = null) {
     this.bundle = bundle;
     this.handlers = handlers;
+    // Optional WasmCore (web/src/wasmcore.js): the SAME C++ SceneRuntime /
+    // PlayerWorld / InteractionMap compiled to WebAssembly. When present it is
+    // authoritative for terrain, visibility, movement, sit/stand, touch and
+    // pay validation; chat + wallet persistence remain here.
+    this.core = core;
+    this.wasm = !!core;
     this.handshaken = false;
     this.closedByUser = false;
     this.timer = null;
@@ -117,8 +123,32 @@ export class LocalHost {
     this.chatLog = [];
     this.lastChatAt = -1e9;
     this.payReceiptSeq = 0;
-    this.state = this._initState();
+    if (this.core) {
+      const sp = this.core.initPlayer();
+      this.state = {
+        x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw, pitch: 0,
+        vv: 0, onGround: true, flying: false, sitting: false, seatId: '', seq: 0,
+      };
+      const st0 = this.core.state();
+      if (typeof st0.ceilingZ === 'number') this.ceilingZ = st0.ceilingZ;
+      if (typeof st0.floorZ === 'number') this.floorZ = st0.floorZ;
+      if (typeof st0.eyeHeight === 'number') this.eyeHeight = st0.eyeHeight;
+    } else {
+      this.state = this._initState();
+    }
     this.pending = this._emptyInput();
+  }
+
+  // Copy the WASM PlayerWorld state into the JS state object.
+  _syncFromCore() {
+    const st = this.core.state();
+    const s = this.state;
+    s.x = st.x; s.y = st.y; s.z = st.z; s.yaw = st.yaw; s.pitch = st.pitch;
+    s.onGround = st.onGround; s.flying = st.flying; s.sitting = st.sitting;
+    s.seatId = st.seatId; s.seq = st.seq;
+    if (typeof st.eyeHeight === 'number') this.eyeHeight = st.eyeHeight;
+    if (typeof st.ceilingZ === 'number') this.ceilingZ = st.ceilingZ;
+    if (typeof st.floorZ === 'number') this.floorZ = st.floorZ;
   }
 
   // ---- wallet persistence (sandbox L$ only) ----
@@ -141,6 +171,7 @@ export class LocalHost {
 
   // ---- scene sampling (mirrors SceneRuntime) ----
   groundZAt(x, y) {
+    if (this.core) return this.core.groundZAt(x, y);
     const t = this.terrain;
     if (!t || !this.heights) return this.anchor[2];
     const gw = t.grid[0];
@@ -171,6 +202,7 @@ export class LocalHost {
   }
 
   pointVisible(x, y, z) {
+    if (this.core) return this.core.pointVisible(x, y, z);
     if (x < this.bounds.min[0] || x > this.bounds.max[0] || y < this.bounds.min[1] || y > this.bounds.max[1]) return false;
     for (const layer of this.layers) {
       const poly = layer.polygon || [];
@@ -362,8 +394,17 @@ export class LocalHost {
         ...(entity ? { entity } : {}), ...(label ? { label } : {}), distance: dist,
       });
     };
+    if (msg.entity !== undefined && typeof msg.entity !== 'string') {
+      this._err('bad_input', 'touch.entity must be a string');
+      return;
+    }
+    if (this.core) {
+      const res = this.core.touch(msg.entity || null);
+      this.handlers.onTouchResult?.({ type: 'touch_result', ...res });
+      if (res.ok && res.say) this._chat(true, res.entity, res.label, res.say);
+      return;
+    }
     if (msg.entity !== undefined) {
-      if (typeof msg.entity !== 'string') { this._err('bad_input', 'touch.entity must be a string'); return; }
       if (msg.entity) {
         const t = this.touchables.find((x) => x.entity === msg.entity);
         if (!t) { fail('not_touchable', msg.entity); return; }
@@ -389,6 +430,16 @@ export class LocalHost {
   }
 
   _sitAt(seat) {
+    if (this.core) {
+      const err = this.core.sitAt(seat);
+      if (err) {
+        this._err('sit_failed', err);
+        return false;
+      }
+      this._syncFromCore();
+      this.pending = this._emptyInput();
+      return true;
+    }
     const s = this.state;
     if (!this.pointVisible(seat.pos[0], seat.pos[1], seat.pos[2])) {
       this._err('sit_failed', 'seat target is outside the scene layer bounds');
@@ -404,6 +455,14 @@ export class LocalHost {
   }
 
   _standUp() {
+    if (this.core) {
+      const ok = this.core.stand();
+      if (ok) {
+        this._syncFromCore();
+        this.pending = this._emptyInput();
+      }
+      return ok;
+    }
     const s = this.state;
     if (!s.sitting) return false;
     let bx = s.x - Math.cos(s.yaw) * 0.45;
@@ -452,6 +511,31 @@ export class LocalHost {
     const fail = (reason, message) => this.handlers.onPayResult?.({
       type: 'pay_result', ok: false, reason, message, currency: this.wallet.currency, balance: this.wallet.balance,
     });
+    if (this.core) {
+      const chk = this.core.payCheck(typeof msg.entity === 'string' ? msg.entity : '', msg.amount, this.wallet.balance);
+      if (!chk.ok) {
+        const messages = {
+          not_payable: 'this object does not accept payments',
+          bad_amount: 'amount must be a whole number within the allowed range',
+          insufficient_funds: `not enough ${this.wallet.currency}`,
+        };
+        fail(chk.reason, messages[chk.reason] || 'payment rejected');
+        return;
+      }
+      const amount = msg.amount;
+      this.wallet.balance -= amount;
+      this._saveWallet();
+      this.payReceiptSeq += 1;
+      const receiptId = `rcpt_${String(this.payReceiptSeq).padStart(6, '0')}`;
+      this.handlers.onPayResult?.({
+        type: 'pay_result', ok: true, receiptId, entity: chk.entity, label: chk.label, amount,
+        currency: this.wallet.currency, balance: this.wallet.balance, timeMs: performance.now(),
+      });
+      this.handlers.onWallet?.({ type: 'wallet', currency: this.wallet.currency, balance: this.wallet.balance });
+      const thanks = (chk.thank || '').replaceAll('%amount', String(amount));
+      if (thanks) this._chat(true, chk.entity, chk.label, thanks);
+      return;
+    }
     const target = typeof msg.entity === 'string' ? this.payTargets.find((p) => p.entity === msg.entity) : null;
     if (!target) { fail('not_payable', 'this object does not accept payments'); return; }
     const maxAmount = target.maxAmount ?? 100000;
@@ -486,6 +570,17 @@ export class LocalHost {
   }
 
   _step(dt) {
+    if (this.core) {
+      const p = this.pending;
+      this.core.queueInput(p);
+      this.core.step(dt);
+      p.lookDyaw = 0;
+      p.lookDpitch = 0;
+      p.jump = false;
+      p.toggleFly = false;
+      this._syncFromCore();
+      return;
+    }
     const s = this.state;
     const p = this.pending;
 

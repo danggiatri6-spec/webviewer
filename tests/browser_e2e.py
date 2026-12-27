@@ -56,9 +56,11 @@ async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, che
     await page.wait_for_timeout(900)
 
     check(f"[{mode}] title shown", (await page.text_content("#sceneTitle")) == "WebViewer Coastal Demo")
-    expect_host = "本地 Web 模拟" if mode == "standalone" else "C++ Host"
-    check(f"[{mode}] host badge", expect_host in (await page.text_content("#badgeHost")),
-          await page.text_content("#badgeHost"))
+    expect_host = "本地 Web" if mode == "standalone" else "C++ Host"
+    badge = (await page.text_content("#badgeHost")).strip()
+    check(f"[{mode}] host badge", expect_host in badge, badge)
+    if mode == "standalone":
+        check("[standalone] WASM shared core active (not JS fallback)", "WASM" in badge, badge)
     check(f"[{mode}] net connected", "已连接" in (await page.text_content("#badgeNet")))
     check(f"[{mode}] player name", (await page.text_content("#hudPlayer")).strip() == "访客")
     check(f"[{mode}] wallet initial 1000 L$", "1000 L$" in (await page.text_content("#hudWallet")))

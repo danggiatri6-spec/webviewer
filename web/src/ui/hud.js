@@ -72,8 +72,11 @@ export class Hud {
   // kind: 'host' (C++ authoritative host) or 'local' (in-browser standalone)
   setHostKind(kind) {
     if (!this.badgeHost) return;
-    if (kind === 'local') {
-      this.badgeHost.textContent = '本地 Web 模拟';
+    if (kind === 'local-wasm') {
+      this.badgeHost.textContent = '本地 Web · WASM 核心';
+      this.badgeHost.classList.add('local');
+    } else if (kind === 'local') {
+      this.badgeHost.textContent = '本地 Web · JS 回退';
       this.badgeHost.classList.add('local');
     } else {
       this.badgeHost.textContent = 'C++ Host';

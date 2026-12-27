@@ -10,6 +10,7 @@ cmake-build-*/
 # local scene libraries / runtime state
 *.inrealm
 !demo/*.inrealm
+!web/scenes/*/*.inrealm
 webviewer-library/
 wv-lib/
 e2e-library/

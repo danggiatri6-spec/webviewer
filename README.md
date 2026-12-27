@@ -13,7 +13,7 @@ An experimental reimplementation of the InRealm **Player Mode** (read-only exper
 Two interchangeable run modes drive the **same** front-end, HUD and protocol (`webviewer-player/1`):
 
 1. **PC host / streaming mode** — `webviewer-host` (C++) is authoritative; bind loopback for desktop or `0.0.0.0` to stream to a phone on the same network (auto access token).
-2. **Standalone lightweight web mode** — no C++ process: any static file server serving `web/` works; the page falls back to `web/scenes/coastal/scene.json` and `LocalHost.js`, an in-browser simulation of the same rules (pair with a phone-friendly static host for "open the link and walk in").
+2. **Standalone lightweight web mode** — no C++ process: any static file server serving `web/` works; the page falls back to `web/scenes/coastal/scene.json` and `LocalHost.js`. Its rules are not re-written in JS: `web/wasm/wvcore.wasm` is the **same C++ core** (`SceneRuntime` + `PlayerWorld` + `InteractionMap`) compiled with Emscripten, loaded in the browser (badge: `本地 Web · WASM 核心`). If WASM is unavailable it degrades to the pure-JS fallback (`本地 Web · JS 回退`).
 
 ```
 ┌────────────────────── C++ host process (webviewer-host) ──────────────────────┐
@@ -34,7 +34,7 @@ The web side can never modify the scene: every creator/editor message (`edit`, `
 
 ## Quick start
 
-Requirements: C++17 compiler, CMake ≥ 3.16, zlib (`zlib1g-dev`), and a modern browser. Node 22+ is only needed for the protocol test; Python 3 + Playwright only for the browser test.
+Requirements: C++17 compiler, CMake ≥ 3.16, zlib (`zlib1g-dev`), and a modern browser. Node 22+ is only needed for the protocol test; Python 3 + Playwright only for the browser test. Emscripten (emsdk) is only needed to rebuild the WASM core (`tools/build_wasm.sh`); the built `web/wasm/wvcore.*` is committed.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -63,6 +63,14 @@ python3 tools/export_web_bundle.py --pack demo/coastal-demo.inrealm \
     --host-bin build/native/webviewer-host --out web/scenes/coastal
 ```
 
+Rebuilding the WASM shared core (needs emsdk on PATH or at `~/emsdk`):
+
+```bash
+bash tools/build_wasm.sh            # → web/wasm/wvcore.js + wvcore.wasm (~390 KB)
+```
+
+The bundle directory holds `scene.json` (REST snapshot + height grid for the JS fallback), `pack.inrealm` + `*.interactions.json` (inputs for the WASM core), `assets/` and `terrain/`.
+
 ### Controls (Player Mode)
 
 - Desktop: `W A S D` walk, `Shift` run, `Space` jump, mouse look (click canvas to lock pointer), `E` / left click touch, `X` sit/stand, `P` pay, `Enter` chat, `Esc` close chat/pay. `F` debug fly.
@@ -78,7 +86,8 @@ native/
   tests/test_main.cpp
 web/
   index.html app.css
-  src/            main.js · net.js · localhost.js · input.js
+  wasm/           wvcore.js + wvcore.wasm (Emscripten build of the shared C++ core)
+  src/            main.js · net.js · localhost.js · wasmcore.js · input.js
   src/world/      world.js · sky.js · terrain.js · water.js · models.js · pixels.js
   src/ui/hud.js
   vendor/three/   three r170 (module + GLTFLoader)
@@ -131,7 +140,7 @@ timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five a
 
 - Native: JSON, RFC6455, PNG filters, visibility policy, pack load, GLB bounds + interactions validation, PlayerWorld walk/jump/fly + sit/stand/auto-stand.
 - Protocol e2e: REST fields, hello/welcome payloads, chat (rate-limit/empty/bad type), touch (reach/ray/nothing), sit/stand/unknown seat, pay (bad amount / not payable / insufficient funds / balance chain 1000→990→510→10), token 401/200/WS.
-- Browser e2e (`tests/browser_e2e.py`): in **both** host and standalone modes: connect, walk, touch, sit/stand, chat, pay (preset L$10 → 990 L$, thank-you line), over-limit rejection + Esc, mobile layout with the five action buttons. Screenshots in `docs/screenshots/`: `player-host*.png`, `player-standalone*.png`, `player-mobile.png`.
+- Browser e2e (`tests/browser_e2e.py`): in **both** host and standalone modes (standalone asserts the WASM core badge is active): connect, walk, touch, sit/stand, chat, pay (preset L$10 → 990 L$, thank-you line), over-limit rejection + Esc, mobile layout with the five action buttons. Screenshots in `docs/screenshots/`: `player-host*.png`, `player-standalone*.png`, `player-mobile.png`.
 
 ## Screenshots
 
@@ -147,7 +156,8 @@ timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five a
 
 - Verified on Linux x86_64 only (no MSVC build, no Windows run); browser e2e runs under SwiftShader software GL (≈1–5 fps in headless CI — movement is driven by the 33 ms sampler, not by frame rate).
 - No Second Life login, no real region connection, no avatars (first-person camera only), no audio/voice, no inventory, no Creator mode.
-- Standalone mode scripts `LocalHost.js` in JS mirroring the C++ rules (bilinear terrain, layer/bounds gate, PlayerWorld step, interactions); it is a re-implementation, not shared code. A WebAssembly core built from the same C++ modules is the planned next step.
+- Standalone mode prefers the WASM shared core (`web/wasm/wvcore.wasm`, built from the same C++ sources); chat, the sandbox wallet (`localStorage`) and UI remain JS. `LocalHost.js` still contains a pure-JS simulation used only when WASM cannot load (no WebAssembly / file missing).
+- WASM core memory: the `.inrealm` pack is copied into Emscripten MEMFS at startup; large real-world packs will increase download size and startup time (demo pack: 106 KB).
 - The `.inrealm` demo pack is procedural (`tools/make_demo_pack.py`), not a captured SL region; arbitrary packs work as long as they follow the v2 `.inrealm` layout and reference PNG/GLB assets.
 - PC → phone streaming was verified with token auth on loopback (protocol e2e) and static standalone in headless Chromium, not yet on real multi-device hardware.
 - This is a standalone prototype; wiring it as the "Lite mode" entry inside the InRealm Viewer front-end is not part of this repo.

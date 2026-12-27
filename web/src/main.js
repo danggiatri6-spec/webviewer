@@ -10,6 +10,7 @@
 
 import { NetClient } from './net.js';
 import { LocalHost } from './localhost.js';
+import { createWasmCore } from './wasmcore.js';
 import { PlayerInput } from './input.js';
 import { WorldRenderer } from './world/world.js';
 import { Hud } from './ui/hud.js';
@@ -409,7 +410,17 @@ async function boot() {
 
   let net;
   if (standalone) {
-    net = new LocalHost(bundle, handlers);
+    // Shared C++ core compiled to WebAssembly (same SceneRuntime/PlayerWorld/
+    // InteractionMap as the native host); pure-JS LocalHost if unavailable.
+    let core = null;
+    try {
+      core = await createWasmCore(bundle, './scenes/coastal/');
+      hud.setHostKind('local-wasm');
+    } catch (err) {
+      console.warn('[webviewer] WASM core unavailable, using JS LocalHost fallback:', err);
+      hud.setHostKind('local');
+    }
+    net = new LocalHost(bundle, handlers, core);
   } else {
     const q = TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : '';
     const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/player${q}`;
