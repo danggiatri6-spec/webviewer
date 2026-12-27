@@ -99,7 +99,9 @@ class MockLoginHandler(BaseHTTPRequestHandler):
                         return [fix(x) for x in v]
                     return v
                 payload = fix(payload)
-            out = llsd.dumps(payload)
+            # Real login.cgi answers XML-RPC with the responses struct flat.
+            struct = payload["responses"] if isinstance(payload, dict) and "responses" in payload else payload
+            out = llsd.dumps(struct)
             ctype = "application/llsd+xml"
             code = 200
         if isinstance(payload, tuple):  # ("status", code)
@@ -172,8 +174,11 @@ class GatewayTests(unittest.TestCase):
         payload = req.build_payload()
         self.assertEqual(payload["method"], "login_to_simulator")
         params = payload["params"]
-        self.assertEqual(params["username"], "testalt resident")
-        self.assertEqual(params["passwd"], PASSWORD)
+        self.assertEqual(params["first"], "TestAlt")
+        self.assertEqual(params["last"], "Resident")
+        import hashlib
+        self.assertEqual(params["passwd"], "$1$" + hashlib.md5(PASSWORD.encode()).hexdigest())
+        self.assertNotIn(PASSWORD, json.dumps(payload))
         self.assertIs(params["agree_to_tos"], False)
         self.assertIs(params["read_critical"], False)
         self.assertEqual(params["token"], "")
@@ -222,8 +227,13 @@ class GatewayTests(unittest.TestCase):
         got = MockLoginHandler.requests[0]
         self.assertEqual(got["ctype"], "application/llsd+xml")
         self.assertIn("application/llsd+xml", got["accept"])
-        self.assertEqual(got["body"]["params"]["passwd"], PASSWORD)
-        self.assertEqual(got["body"]["params"]["username"], "testalt resident")
+        import hashlib
+        self.assertEqual(got["body"]["passwd"], "$1$" + hashlib.md5(PASSWORD.encode()).hexdigest())
+        self.assertEqual(got["body"]["first"], "TestAlt")
+        self.assertEqual(got["body"]["last"], "Resident")
+        self.assertIn("inventory-skeleton", got["body"]["options"])
+        self.assertIs(got["body"]["agree_to_tos"], False)
+        self.assertIs(got["body"]["extended_errors"], True)
         # full credentials are kept only in gateway memory
         rec = self.gw.gateway.sessions.get(body["webSession"])
         self.assertIsNotNone(rec)
@@ -271,8 +281,8 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(code2, 200)
         self.assertTrue(body2["ok"])
         self.assertEqual(len(MockLoginHandler.requests), 2)
-        p1 = MockLoginHandler.requests[0]["body"]["params"]
-        p2 = MockLoginHandler.requests[1]["body"]["params"]
+        p1 = MockLoginHandler.requests[0]["body"]
+        p2 = MockLoginHandler.requests[1]["body"]
         self.assertEqual(p1["token"], "")
         self.assertEqual(p1["mfa_hash"], "")
         self.assertEqual(p2["token"], "123456")
@@ -295,7 +305,7 @@ class GatewayTests(unittest.TestCase):
         _, r3 = self.post("/sl/login", {"username": USERNAME, "password": PASSWORD,
                                         "accept_tos": True, "read_critical": True})
         self.assertEqual((r3["ok"], r3["status"]), (True, "online"))
-        reqs = [r["body"]["params"] for r in MockLoginHandler.requests]
+        reqs = [r["body"] for r in MockLoginHandler.requests]
         self.assertEqual([r["agree_to_tos"] for r in reqs], [False, True, True])
         self.assertEqual([r["read_critical"] for r in reqs], [False, False, True])
 
@@ -311,7 +321,7 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(body["ok"])
         self.assertEqual([r["path"] for r in MockLoginHandler.requests],
                          ["/login.cgi", "/redirected.cgi"])
-        self.assertEqual(MockLoginHandler.requests[1]["body"]["method"], "login_to_simulator")
+        self.assertEqual(MockLoginHandler.requests[1]["body"]["first"], "TestAlt")
 
     def test_bad_password_reports_key_reason(self):
         MockLoginHandler.script = [("/login.cgi", {"status": "Complete", "responses": {

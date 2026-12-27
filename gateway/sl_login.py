@@ -84,8 +84,22 @@ class LoginRequest:
     http_post: Callable[[str, bytes, float], Any] | None = field(default=None, repr=False)
 
     def normalize_username(self) -> str:
-        """SL account username (no legacy first/last support here yet)."""
-        return self.username.strip().lower()
+        return self.username.strip()
+
+    def split_name(self) -> tuple[str, str]:
+        """Match LLPanelLogin::getFields: single-word usernames are legacy
+        first + 'Resident'; dots/underscores/spaces separate first/last."""
+        name = self.username.strip()
+        idx = -1
+        for sep in (" ", ".", "_"):
+            pos = name.find(sep)
+            if pos != -1 and (idx == -1 or pos < idx):
+                idx = pos
+        if idx == -1:
+            return name, "Resident"
+        first = name[:idx]
+        last = name[idx + 1:].strip()
+        return first, (last or "Resident")
 
     def resolve_url(self) -> str:
         if self.login_url:
@@ -109,18 +123,21 @@ class LoginRequest:
             raise SlLoginInputError("username is required")
         if len(self.password) > 512:
             raise SlLoginInputError("password too long")
-        if self.username.strip().lower().startswith("firstname "):
-            raise SlLoginInputError("legacy first/last login is not supported; use SL account username")
 
     def build_payload(self, method: str = "login_to_simulator") -> dict:
         self.validate()
-        username = self.normalize_username()
+        first, last = self.split_name()
+        # Viewer parity: LLPanelLogin hashes the password with MD5 and sends
+        # legacy agent credentials (first/last + "$1$<md5>"); single-word SL
+        # usernames get last name "Resident".
+        passwd_hash = "$1$" + hashlib.md5(self.password.encode("utf-8")).hexdigest()
         # Hashed device id, never the raw machine name or credentials.
         fingerprint = hashlib.md5(f"inrealm-webviewer:{socket.gethostname()}".encode("utf-8")).hexdigest()
         token = re.sub(r"\s+", "", self.token or "")
         params = {
-            "username": username,
-            "passwd": self.password,
+            "first": first,
+            "last": last,
+            "passwd": passwd_hash,
             "start": self.start or "last",
             "agree_to_tos": bool(self.accept_tos),
             "read_critical": bool(self.read_critical),
@@ -149,6 +166,13 @@ class LoginRequest:
 
 
 def _default_http_post(url: str, body: bytes, timeout: float) -> dict:
+    """POST an LLSD XML request to login.cgi.
+
+    Verified against login.agni.lindenlab.com: the live endpoint accepts the
+    flattened login params map directly with Content-Type application/llsd+xml
+    (an XML-RPC methodCall wrapper is rejected with HTTP 400). It answers with
+    an LLSD XML <map> containing the login struct flat (login / reason / ...).
+    """
     req = urllib.request.Request(
         url,
         data=body,
@@ -175,8 +199,11 @@ def _default_http_post(url: str, body: bytes, timeout: float) -> dict:
         raise SlLoginProtocolError(f"login.cgi returned invalid LLSD: {exc}") from None
     if not isinstance(data, dict):
         raise SlLoginProtocolError("login.cgi returned non-map LLSD")
+    # Response is normally flat (login/reason/agent_id/...); normalize to the
+    # wrapper shape used by the viewer's XMLRPC listener.
+    if "responses" not in data and "login" in data:
+        return {"status": "Complete", "responses": data}
     return data
-
 
 def _post_with_retries(post: Callable[[str, bytes, float], Any], url: str, body: bytes, timeout: float) -> dict:
     """One network attempt per URL (viewer retries at LLHTTP layer; keep deterministic here)."""
@@ -194,7 +221,11 @@ def interpret_login_response(response: dict) -> dict:
     """
     responses = response.get("responses")
     if not isinstance(responses, dict):
-        raise SlLoginProtocolError("login response missing `responses` map")
+        # XML-RPC login.cgi returns the responses struct flat (no wrapper).
+        if "login" in response:
+            responses = response
+        else:
+            raise SlLoginProtocolError("login response missing `responses` map")
     login_flag = str(responses.get("login", "")).strip().lower()
     next_url = responses.get("next_url")
     next_method = responses.get("next_method")
@@ -275,7 +306,11 @@ def login_to_simulator(req: LoginRequest) -> dict:
     post = req.http_post or _default_http_post
     for _ in range(MAX_REDIRECTS + 1):
         payload = req.build_payload(method=method)
-        body = llsd.dumps(payload)
+        # Live login.cgi accepts the flattened params map (including `options`)
+        # directly as LLSD XML; no methodCall/method wrapper.
+        flat_params = dict(payload["params"])
+        flat_params["options"] = payload["options"]
+        body = llsd.dumps(flat_params)
         raw = _post_with_retries(post, url, body, req.timeout)
         status = str(raw.get("status") or "Complete").strip()
         if status in ("CURLError", "BadType", "XMLRPCError", "OtherError"):

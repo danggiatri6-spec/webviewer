@@ -112,3 +112,10 @@ webviewer 前端（现有 three.js 渲染 + WASM PlayerWorld 交互规则）
 - `gateway/sl_login_gateway.py`：本地 HTTP 登录网关（`/health`、`/sl/login`、`/sl/logout`、`/sl/session/status`）；完整会话凭证仅存内存，浏览器只拿到 `webSession` 与公开字段。
 - `gateway/tests/test_sl_login.py`：12 个 mock 登录服务测试（成功、MFA 重试、TOS→critical 重试、重定向、密码错误、无效响应、参数校验、日志脱敏），全部通过。
 - 尚未用真实 SL 账号在线验证；尚未实现 Region UDP circuit / CAPS / 资产管线。登录成功只代表拿到会话凭证，还不能进入区域画面。
+
+## 9. 真实登录验证（2026-12-27）
+
+- 已用测试小号直连 `https://login.agni.lindenlab.com/cgi-bin/login.cgi` 登录成功：`status=online`，返回 `agent_id`、`seed_capability`、`circuit_code`、`sim_ip/sim_port`、`region_x/region_y`、`start_location`。
+- 实测协议修正：当前 `login.cgi` 接受 `Content-Type: application/llsd+xml` 的**扁平参数 LLSD**（`first/last/passwd/.../options` 直接作为 `<llsd><map>`），XML-RPC `methodCall` 包装会返回 HTTP 400。
+- 凭证格式对齐 `LLPanelLogin::getFields` / `LLCredential::getLoginParams`：单段用户名按旧式 agent 处理（`first=<username>`、`last=Resident`），`passwd="$1$"+md5(password)`。
+- 本次登录成功仅表示会话凭证获取成功；尚未建立 Region UDP 电路/CAPS，未进入区域画面。进程退出后会话凭证随内存丢弃，未写盘、未打印日志。
