@@ -142,9 +142,13 @@ try {
 
   let h = await getJson(host.base, '/ext/inventory/health');
   check('GET /ext/inventory/health via host proxy -> 200 with summary',
-    h.status === 200 && h.body.ok === true && h.body.id === 'inventory' && /8 件物品/.test(h.body.summary || ''), JSON.stringify(h.body));
+    h.status === 200 && h.body.ok === true && h.body.id === 'inventory' && h.body.summary === '15 个文件夹 · 22 件物品 · 5 件穿着中', JSON.stringify(h.body));
   h = await getJson(host.base, '/ext/inventory/items?folder=Objects');
-  check('proxy forwards query: /ext/inventory/items?folder=Objects -> 2 items', h.status === 200 && h.body.total === 2, JSON.stringify(h.body.total));
+  check('proxy forwards query: /ext/inventory/items?folder=Objects -> 3 items', h.status === 200 && h.body.total === 3, JSON.stringify(h.body.total));
+  h = await getJson(host.base, '/ext/inventory/worn');
+  check('inventory /worn -> 5 worn slots', h.status === 200 && h.body.total === 5 && h.body.items[0].slot === 'skin', JSON.stringify(h.body.total));
+  h = await getJson(host.base, '/ext/inventory/folders/Objects');
+  check('inventory /folders/Objects -> folder detail with items', h.status === 200 && h.body.name === 'Objects' && h.body.items.length === 3, JSON.stringify(h.body.name));
   // Security: sidecar is token-protected; the secret never leaves the host.
   const direct = await fetch(`http://127.0.0.1:${inv.port}/health`);
   check('sidecar rejects direct requests without the injected token (401)', direct.status === 401, `HTTP ${direct.status}`);
@@ -172,7 +176,7 @@ try {
     `${inv.pid} -> ${j.extension.pid}`);
   const invPid2 = j.extension.pid;
   h = await getJson(host.base, '/ext/inventory/summary');
-  check('respawned inventory answers via proxy', h.status === 200 && h.body.total === 8);
+  check('respawned inventory answers via proxy', h.status === 200 && h.body.items === 22 && h.body.worn === 5 && /22 件物品/.test(h.body.text || ''), JSON.stringify({ items: h.body.items, worn: h.body.worn }));
   r = await post(host.base, '/api/extensions/inventory/enable');
   j = await r.json();
   check('enable on already running extension is idempotent (same pid)', j.ok === true && j.extension.pid === invPid2);

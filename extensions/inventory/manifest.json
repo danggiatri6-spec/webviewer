@@ -2,9 +2,9 @@
   "manifestVersion": 1,
   "id": "inventory",
   "name": "库存目录",
-  "version": "0.1.0",
-  "description": "只读库存与文件夹浏览（对应 viewer 的 llinventory / llviewerinventory）。",
-  "slModules": ["llinventory", "llviewerinventory"],
+  "version": "0.2.0",
+  "description": "SL 库存模型（文件夹树 / 物品 / 权限 / 出售信息 / 当前穿着），只读浏览（对应 llinventory / llviewerinventory / llviewerinventoryfetch）。",
+  "slModules": ["llinventory", "llviewerinventory", "llviewerinventoryfetch"],
   "permissions": ["inventory.read"],
   "entry": "main.py",
   "autostart": false
