@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>InRealm WebViewer · Player Mode</title>
+  <link rel="stylesheet" href="./app.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <!-- Top-left status HUD -->
+  <div id="hud" class="hud hidden">
+    <div class="hud-row">
+      <span id="badgePlayer" class="badge badge-player">PLAYER MODE · 只读</span>
+      <span id="badgeNet" class="badge badge-net">连接中…</span>
+    </div>
+    <div id="sceneTitle" class="scene-title">—</div>
+    <div id="sceneSub" class="scene-sub">—</div>
+    <div class="hud-grid">
+      <span class="k">位置</span><span id="hudPos" class="v">—</span>
+      <span class="k">状态</span><span id="hudState" class="v">—</span>
+      <span class="k">帧率</span><span id="hudFps" class="v">—</span>
+    </div>
+  </div>
+
+  <!-- Center start prompt (desktop) -->
+  <div id="prompt" class="prompt hidden">
+    <div class="prompt-card">
+      <h1>InRealm WebViewer</h1>
+      <p class="lead">C++ 权威世界 · Web three.js 渲染 · Player 模式只读体验</p>
+      <button id="playBtn" type="button">点击进入</button>
+      <ul class="keys">
+        <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动</li>
+        <li><kbd>Shift</kbd> 奔跑</li>
+        <li><kbd>Space</kbd> 跳跃 / 飞行上升</li>
+        <li><kbd>C</kbd> 飞行下降</li>
+        <li><kbd>F</kbd> 切换飞行</li>
+        <li><kbd>Esc</kbd> 释放鼠标</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Mobile touch controls -->
+  <div id="touchUi" class="touch-ui hidden">
+    <div id="joyBase" class="joy-base"><div id="joyKnob" class="joy-knob"></div></div>
+    <div id="touchActions" class="touch-actions">
+      <button id="btnJump" type="button">跳</button>
+      <button id="btnFly" type="button">飞</button>
+      <button id="btnDown" type="button">降</button>
+    </div>
+  </div>
+
+  <!-- Reconnecting banner -->
+  <div id="reconnect" class="reconnect hidden">与 C++ Host 的连接已断开，正在重连…</div>
+
+  <!-- Error toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Loading overlay -->
+  <div id="loading" class="overlay">
+    <div class="overlay-card">
+      <div class="spinner"></div>
+      <div id="loadingText">正在连接 webviewer-host…</div>
+    </div>
+  </div>
+
+  <!-- Fatal error overlay -->
+  <div id="fatal" class="overlay hidden">
+    <div class="overlay-card">
+      <h2>无法进入场景</h2>
+      <p id="fatalText"></p>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
