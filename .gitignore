@@ -1,0 +1,25 @@
+# build output
+build/
+cmake-build-*/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+
+# local scene libraries / runtime state
+*.inrealm
+!demo/*.inrealm
+webviewer-library/
+wv-lib/
+e2e-library/
+
+# tooling
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
+*.log
+playwright-report/
+test-results/
+.venv/
