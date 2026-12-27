@@ -35,6 +35,50 @@ class ValidationError(ValueError):
     pass
 
 
+class InsufficientFunds(ValidationError):
+    """Sandbox wallet cannot cover an order total."""
+
+    def __init__(self, balance: int, required: int):
+        super().__init__(f"insufficient funds: balance L${balance}, required L${required}")
+        self.balance = balance
+        self.required = required
+
+
+WALLET_MAX = 10_000_000
+WALLET_STARTING_BALANCE = 5000
+
+
+@dataclass
+class SandboxWallet:
+    """Demo L$ wallet owned by the marketplace sidecar (mode=sandbox only)."""
+
+    balance: int = WALLET_STARTING_BALANCE
+    currency: str = CURRENCY
+
+    def validate(self) -> None:
+        if isinstance(self.balance, bool) or not isinstance(self.balance, int) or not (0 <= self.balance <= WALLET_MAX):
+            raise ValidationError(f"wallet.balance must be within [0, {WALLET_MAX}]")
+        if self.currency != CURRENCY:
+            raise ValidationError(f"wallet.currency must be {CURRENCY}")
+
+    def debit(self, amount: int) -> None:
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise ValidationError("debit amount must be a non-negative integer")
+        if amount > self.balance:
+            raise InsufficientFunds(self.balance, amount)
+        self.balance -= amount
+
+    def credit(self, amount: int) -> None:
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise ValidationError("credit amount must be a non-negative integer")
+        if self.balance + amount > WALLET_MAX:
+            raise ValidationError("wallet balance overflow")
+        self.balance += amount
+
+    def to_dict(self) -> dict:
+        return {"currency": self.currency, "balance": self.balance, "mode": "sandbox"}
+
+
 def _is_uuid(value: str) -> bool:
     return isinstance(value, str) and bool(_UUID_RE.match(value))
 
@@ -144,7 +188,7 @@ class Order:
             raise ValidationError(f"order.status must be one of {ORDER_STATUSES}")
         if self.mode not in TRANSACTION_MODES:
             raise ValidationError(f"order.mode must be one of {TRANSACTION_MODES}")
-        if self.status != "pending" and self.paid_at <= 0:
+        if self.status in ("paid", "delivering", "delivered", "failed") and self.paid_at <= 0:
             raise ValidationError("paid order requires paidAt")
         if self.status == "delivered" and self.delivered_at <= 0:
             raise ValidationError("delivered order requires deliveredAt")

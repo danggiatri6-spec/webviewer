@@ -15,7 +15,7 @@ from typing import Iterable, List, Optional
 
 from wv_ext import open_sqlite
 
-from .model import Delivery, Listing, Order
+from .model import Delivery, Listing, Order, SandboxWallet
 
 SCHEMA_VERSION = 1
 DB_FILENAME = "marketplace.sqlite3"
@@ -72,6 +72,11 @@ CREATE TABLE IF NOT EXISTS deliveries (
 );
 CREATE INDEX IF NOT EXISTS idx_deliveries_order ON deliveries(order_id);
 CREATE INDEX IF NOT EXISTS idx_deliveries_status ON deliveries(status);
+CREATE TABLE IF NOT EXISTS wallet (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    balance INTEGER NOT NULL CHECK (balance >= 0),
+    currency TEXT NOT NULL DEFAULT 'L$'
+);
 """
 
 
@@ -99,11 +104,13 @@ class MarketplaceStore:
     def is_seeded(self) -> bool:
         return self.get_meta("seeded") == "1"
 
-    def seed(self, listings: Iterable[Listing], orders: Iterable[Order], deliveries: Iterable[Delivery], now: int) -> None:
+    def seed(self, listings: Iterable[Listing], orders: Iterable[Order], deliveries: Iterable[Delivery],
+             wallet: SandboxWallet, now: int) -> None:
         with self._db:
             self._db.execute("DELETE FROM deliveries")
             self._db.execute("DELETE FROM orders")
             self._db.execute("DELETE FROM listings")
+            self._db.execute("DELETE FROM wallet")
             self._db.executemany(
                 "INSERT INTO listings(id, title, price, currency, seller, rating, category, status, delivery_method, description, created_at)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -131,6 +138,8 @@ class MarketplaceStore:
                     for d in deliveries
                 ],
             )
+            self._db.execute("INSERT INTO wallet(id, balance, currency) VALUES(1, ?, ?)",
+                             (wallet.balance, wallet.currency))
             self._db.execute(
                 "INSERT INTO meta(key, value) VALUES('seeded', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value"
             )
@@ -173,3 +182,54 @@ class MarketplaceStore:
             )
             for r in rows
         ]
+
+    # ---- mutations (write API: place order / charge / deliver / cancel) ---
+    def insert_order(self, o: Order) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT INTO orders(id, listing_id, buyer, quantity, unit_price, currency, status, mode, payment_ref,"
+                " created_at, paid_at, delivered_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (o.id, o.listing_id, o.buyer, o.quantity, o.unit_price, o.currency, o.status, o.mode,
+                 o.payment_ref, o.created_at, o.paid_at, o.delivered_at),
+            )
+
+    def update_order(self, o: Order) -> None:
+        with self._db:
+            cur = self._db.execute(
+                "UPDATE orders SET status=?, mode=?, payment_ref=?, paid_at=?, delivered_at=? WHERE id=?",
+                (o.status, o.mode, o.payment_ref, o.paid_at, o.delivered_at, o.id),
+            )
+            if cur.rowcount != 1:
+                raise KeyError(f"order not found: {o.id}")
+
+    def insert_delivery(self, d: Delivery) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT INTO deliveries(id, order_id, listing_id, recipient, method, folder, mode, status, attempts,"
+                " inventory_item_id, error, created_at, delivered_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (d.id, d.order_id, d.listing_id, d.recipient, d.method, d.folder, d.mode, d.status,
+                 d.attempts, d.inventory_item_id, d.error, d.created_at, d.delivered_at),
+            )
+
+    def update_delivery(self, d: Delivery) -> None:
+        with self._db:
+            cur = self._db.execute(
+                "UPDATE deliveries SET status=?, attempts=?, inventory_item_id=?, error=?, delivered_at=? WHERE id=?",
+                (d.status, d.attempts, d.inventory_item_id, d.error, d.delivered_at, d.id),
+            )
+            if cur.rowcount != 1:
+                raise KeyError(f"delivery not found: {d.id}")
+
+    def load_wallet(self) -> Optional[SandboxWallet]:
+        r = self._db.execute("SELECT balance, currency FROM wallet WHERE id = 1").fetchone()
+        if r is None:
+            return None
+        return SandboxWallet(balance=r["balance"], currency=r["currency"])
+
+    def save_wallet(self, w: SandboxWallet) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT INTO wallet(id, balance, currency) VALUES(1, ?, ?)"
+                " ON CONFLICT(id) DO UPDATE SET balance=excluded.balance, currency=excluded.currency",
+                (w.balance, w.currency),
+            )

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import List, Tuple
 
-from .model import RECEIVED_ITEMS_FOLDER, Delivery, Listing, Order
+from .model import RECEIVED_ITEMS_FOLDER, WALLET_STARTING_BALANCE, Delivery, Listing, Order, SandboxWallet
 
 LISTING_IDS = [
     "b2000000-0000-4000-8000-000000000001",
@@ -87,8 +87,13 @@ def default_deliveries(orders: List[Order]) -> List[Delivery]:
     return out
 
 
-def default_marketplace() -> Tuple[List[Listing], List[Order], List[Delivery]]:
+def default_wallet() -> SandboxWallet:
+    """Demo wallet used for 下单 → 扣款; starts at L$5000."""
+    return SandboxWallet(balance=WALLET_STARTING_BALANCE)
+
+
+def default_marketplace() -> Tuple[List[Listing], List[Order], List[Delivery], SandboxWallet]:
     listings = default_listings()
     orders = default_orders()
     deliveries = default_deliveries(orders)
-    return listings, orders, deliveries
+    return listings, orders, deliveries, default_wallet()

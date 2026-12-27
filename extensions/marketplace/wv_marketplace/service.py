@@ -4,12 +4,14 @@ from __future__ import annotations
 import os
 import threading
 import time
+import uuid
 from typing import List, Optional
 
-from wv_ext import bad_request, not_found
+from wv_ext import ApiError, bad_request, not_found
 
 from .model import (
-    DELIVERY_STATUSES, ORDER_STATUSES, TRANSACTION_MODES, Delivery, Listing, Order,
+    DELIVERY_STATUSES, ORDER_STATUSES, QTY_MAX, RECEIVED_ITEMS_FOLDER, TRANSACTION_MODES, Delivery,
+    InsufficientFunds, Listing, Order, SandboxWallet, ValidationError,
 )
 from .seed import default_marketplace
 from .store import MarketplaceStore
@@ -30,8 +32,8 @@ class MarketplaceService:
         self._lock = threading.RLock()
         self.store = MarketplaceStore(self.data_dir)
         if auto_seed and not self.store.is_seeded():
-            listings, orders, deliveries = default_marketplace()
-            self.store.seed(listings, orders, deliveries, int(self._clock()))
+            listings, orders, deliveries, wallet = default_marketplace()
+            self.store.seed(listings, orders, deliveries, wallet, int(self._clock()))
 
     def close(self) -> None:
         with self._lock:
@@ -43,8 +45,10 @@ class MarketplaceService:
             listings = self.store.load_listings()
             orders = self.store.load_orders()
             deliveries = self.store.load_deliveries()
+            wallet = self.store.load_wallet()
         prices = [l.price for l in listings] or [0]
         return {
+            "sandboxBalance": wallet.balance if wallet else 0,
             "listings": len(listings),
             "activeListings": sum(1 for l in listings if l.status == "active"),
             "minPrice": min(prices),
@@ -196,3 +200,139 @@ class MarketplaceService:
         if hit is None:
             raise not_found("unknown_delivery", f"unknown delivery: {delivery_id}")
         return hit.to_dict()
+
+    # ---- sandbox wallet --------------------------------------------------
+    def wallet(self) -> dict:
+        with self._lock:
+            w = self.store.load_wallet()
+        if w is None:
+            w = SandboxWallet(balance=0)
+        return w.to_dict()
+
+    # ---- write API: 下单 -> 扣款 -> Direct Delivery ---------------------
+    def place_order(self, payload: dict) -> dict:
+        """POST /orders: place order (pending) → charge sandbox wallet (paid) →
+        queue Direct Delivery (delivering) → deliver into Received Items (delivered)."""
+        if not isinstance(payload, dict):
+            raise bad_request("bad_json", "body must be a JSON object")
+        listing_id = payload.get("listingId")
+        if not isinstance(listing_id, str) or not listing_id.strip():
+            raise bad_request("bad_listing", "listingId is required")
+        quantity = payload.get("quantity", 1)
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or not (1 <= quantity <= QTY_MAX):
+            raise bad_request("bad_quantity", f"quantity must be an integer within [1, {QTY_MAX}]")
+        mode = payload.get("mode", "sandbox")
+        if mode == "live":
+            raise ApiError(400, "live_mode_unavailable",
+                           "live SL transactions need a real SL session; this sidecar only settles in sandbox mode")
+        if mode != "sandbox":
+            raise bad_request("bad_mode", "mode must be 'sandbox' (live is reserved)")
+        buyer = payload.get("buyer", "sandbox.buyer")
+        if not isinstance(buyer, str) or not buyer.strip() or len(buyer) > 63:
+            raise bad_request("bad_buyer", "buyer must be a non-empty string (<= 63 bytes)")
+
+        with self._lock:
+            listing = next((l for l in self.store.load_listings() if l.id == listing_id), None)
+            if listing is None:
+                raise not_found("unknown_listing", f"unknown listing: {listing_id}")
+            if listing.status != "active":
+                raise ApiError(409, "listing_unlisted", f"listing {listing_id} is {listing.status}")
+            wallet = self.store.load_wallet() or SandboxWallet(balance=0)
+            now = int(self._clock())
+
+            order = Order(id=str(uuid.uuid4()), listing_id=listing.id, buyer=buyer.strip(),
+                          quantity=quantity, unit_price=listing.price, status="pending", mode="sandbox",
+                          created_at=now)
+            order.validate()
+            try:
+                wallet.debit(order.total_price)
+            except InsufficientFunds as err:
+                raise ApiError(402, "insufficient_funds",
+                               f"sandbox wallet has L${err.balance}, order needs L${err.required}")
+            self.store.save_wallet(wallet)
+
+            payment_ref = f"sandbox-pay-{uuid.uuid4().hex[:12]}"
+            order.transition("paid", now, payment_ref=payment_ref)
+            order.validate()
+            self.store.insert_order(order)
+
+            order.transition("delivering", now)
+            order.validate()
+            self.store.update_order(order)
+
+            delivery = Delivery(id=str(uuid.uuid4()), order_id=order.id, listing_id=listing.id,
+                                recipient=order.buyer, method=listing.delivery_method, folder=RECEIVED_ITEMS_FOLDER,
+                                mode=order.mode, status="queued", created_at=now)
+            delivery.validate()
+            self.store.insert_delivery(delivery)
+            self._deliver_locked(order, [delivery], now)
+        return self.order(order.id)
+
+    def deliver_order(self, order_id: str) -> dict:
+        """POST /orders/<id>/deliver: run (or retry) Direct Delivery for a paid order.
+        Idempotent: an already delivered order is returned unchanged."""
+        with self._lock:
+            orders = self.store.load_orders()
+            order = next((o for o in orders if o.id == order_id), None)
+            if order is None:
+                raise not_found("unknown_order", f"unknown order: {order_id}")
+            if order.status == "delivered":
+                return self.order(order_id)
+            if order.status not in ("paid", "delivering"):
+                raise ApiError(409, "order_not_deliverable", f"order is {order.status}; only paid/delivering orders can be delivered")
+            now = int(self._clock())
+            if order.status == "paid":
+                order.transition("delivering", now)
+                order.validate()
+                self.store.update_order(order)
+            deliveries = [d for d in self.store.load_deliveries() if d.order_id == order.id]
+            pending = [d for d in deliveries if d.status != "delivered"]
+            if not pending:
+                pending = [Delivery(id=str(uuid.uuid4()), order_id=order.id, listing_id=order.listing_id,
+                                    recipient=order.buyer, method="direct_delivery", folder=RECEIVED_ITEMS_FOLDER,
+                                    mode=order.mode, status="queued", created_at=now)]
+                pending[0].validate()
+                self.store.insert_delivery(pending[0])
+            self._deliver_locked(order, pending, now)
+        return self.order(order.id)
+
+    def cancel_order(self, order_id: str) -> dict:
+        """POST /orders/<id>/cancel: cancel a pending/paid order and refund the sandbox wallet.
+        Idempotent for an already cancelled order; delivered orders cannot be cancelled."""
+        with self._lock:
+            orders = self.store.load_orders()
+            order = next((o for o in orders if o.id == order_id), None)
+            if order is None:
+                raise not_found("unknown_order", f"unknown order: {order_id}")
+            if order.status == "cancelled":
+                return self.order(order_id)
+            if order.status not in ("pending", "paid"):
+                raise ApiError(409, "order_not_cancellable", f"order is {order.status}; only pending/paid orders can be cancelled")
+            now = int(self._clock())
+            if order.status == "paid" and order.total_price > 0:
+                wallet = self.store.load_wallet() or SandboxWallet(balance=0)
+                wallet.credit(order.total_price)
+                self.store.save_wallet(wallet)
+            order.transition("cancelled", now)
+            order.validate()
+            self.store.update_order(order)
+            for d in self.store.load_deliveries():
+                if d.order_id == order.id and d.status == "queued":
+                    d.mark_failed(now, "order cancelled")
+                    d.validate()
+                    self.store.update_delivery(d)
+        return self.order(order.id)
+
+    def _deliver_locked(self, order: Order, deliveries: List[Delivery], now: int) -> None:
+        """Copy the purchase into the avatar's Received Items folder (stand-in for SL DD)."""
+        for d in deliveries:
+            if d.status == "delivered":
+                continue
+            item_id = str(uuid.uuid4())  # would be the new inventory item UUID in a live session
+            d.mark_delivered(now, item_id)
+            d.validate()
+            self.store.update_delivery(d)
+        if order.status != "delivered":
+            order.transition("delivered", now)
+            order.validate()
+            self.store.update_order(order)

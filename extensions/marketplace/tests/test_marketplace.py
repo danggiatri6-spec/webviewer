@@ -1,10 +1,12 @@
 """Unit tests for the marketplace extension (wv_marketplace)."""
+import json
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
 import unittest
+import uuid
 from urllib.parse import parse_qs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,7 +20,7 @@ from wv_ext import Request  # noqa: E402
 
 from wv_marketplace.api import build_app  # noqa: E402
 from wv_marketplace.model import (  # noqa: E402
-    RECEIVED_ITEMS_FOLDER, Delivery, Listing, Order, ValidationError,
+    RECEIVED_ITEMS_FOLDER, Delivery, InsufficientFunds, Listing, Order, SandboxWallet, ValidationError,
 )
 from wv_marketplace.seed import DELIVERY_IDS, LISTING_IDS, ORDER_IDS  # noqa: E402
 from wv_marketplace.service import MarketplaceService  # noqa: E402
@@ -27,9 +29,10 @@ EXPECTED_SUMMARY = "5 件挂牌 · L$180–L$1600 · 3 笔订单（2 已投递�
 ITEM_UUID = "a0000000-0000-4000-8000-0000000000aa"
 
 
-def call(app, method, path, query=None):
+def call(app, method, path, query=None, body=None):
     qs = parse_qs(query or "", keep_blank_values=True)
-    return app.dispatch(Request(method, path, qs, {}, b""))
+    raw = b"" if body is None else json.dumps(body).encode("utf-8")
+    return app.dispatch(Request(method, path, qs, {}, raw))
 
 
 def make_listing(**kw):
@@ -394,11 +397,207 @@ class MarketplaceServiceTests(unittest.TestCase):
         self.assertEqual((status, body["error"]), (404, "unknown_delivery"))
 
     def test_http_contract(self):
-        resp = call(self.app, "POST", "/orders")
+        resp = call(self.app, "POST", "/orders")               # route exists, empty body -> bad_listing
+        self.assertEqual((resp.status, resp.payload["error"]), (400, "bad_listing"))
+        resp = call(self.app, "POST", "/listings")             # read-only route stays 405
         self.assertEqual(resp.status, 405)
         self.assertEqual(resp.payload["error"], "method_not_allowed")
+        resp = call(self.app, "DELETE", "/orders")
+        self.assertEqual(resp.status, 405)
         resp = call(self.app, "GET", "/nope")
         self.assertEqual((resp.status, resp.payload["error"]), (404, "not_found"))
+
+    # -- write API: 下单 -> 扣款 -> Direct Delivery ------------------------
+    def post(self, path, body=None, query=None):
+        resp = call(self.app, "POST", path, query, body)
+        return resp.status, resp.payload
+
+    def test_wallet_model(self):
+        w = SandboxWallet(balance=100)
+        w.validate()
+        w.debit(30)
+        self.assertEqual(w.balance, 70)
+        w.credit(5)
+        self.assertEqual(w.balance, 75)
+        with self.assertRaises(InsufficientFunds) as ctx:
+            w.debit(76)
+        self.assertEqual((ctx.exception.balance, ctx.exception.required), (75, 76))
+        self.assertEqual(w.balance, 75)  # failed debit leaves balance untouched
+        with self.assertRaises(ValidationError):
+            w.debit(-1)
+        with self.assertRaises(ValidationError):
+            w.credit(-1)
+        with self.assertRaises(ValidationError):
+            SandboxWallet(balance=-1).validate()
+        with self.assertRaises(ValidationError):
+            SandboxWallet(currency="USD").validate()
+        self.assertEqual(SandboxWallet(balance=9).to_dict(), {"currency": "L$", "balance": 9, "mode": "sandbox"})
+
+    def test_wallet_endpoint_and_seed(self):
+        status, body = self.get("/wallet")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"currency": "L$", "balance": 5000, "mode": "sandbox"})
+        status, body = self.get("/summary")
+        self.assertEqual(body["sandboxBalance"], 5000)
+
+    def test_place_order_full_pipeline(self):
+        before = self.get("/orders")[1]["total"]
+        status, order = self.post("/orders", {"listingId": LISTING_IDS[3], "quantity": 1})
+        self.assertEqual(status, 201)
+        self.assertEqual(uuid.UUID(order["id"]).version, 4)
+        self.assertEqual((order["status"], order["mode"], order["sandbox"]), ("delivered", "sandbox", True))
+        self.assertEqual((order["listingTitle"], order["quantity"], order["unitPrice"], order["totalPrice"]),
+                         ("Matte Lipstick Set", 1, 180, 180))
+        self.assertTrue(order["paymentRef"].startswith("sandbox-pay-"))
+        self.assertNotEqual(order["paymentRef"], "sandbox-pay-000001")
+        self.assertGreater(order["paidAt"], 0)
+        self.assertGreaterEqual(order["deliveredAt"], order["paidAt"])
+        self.assertEqual(len(order["deliveries"]), 1)
+        d = order["deliveries"][0]
+        self.assertEqual((d["status"], d["folder"], d["method"], d["attempts"], d["error"]),
+                         ("delivered", "Received Items", "direct_delivery", 1, ""))
+        self.assertEqual(uuid.UUID(d["inventoryItemId"]).version, 4)
+        self.assertGreater(d["deliveredAt"], 0)
+        # 扣款: sandbox wallet debited exactly once
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000 - 180)
+        # pipeline recorded
+        status, listing = self.get(f"/listings/{LISTING_IDS[3]}")
+        self.assertIn(order["id"], listing["orderIds"])
+        self.assertEqual(listing["deliveredCount"], 2)
+        status, orders = self.get("/orders")
+        self.assertEqual(orders["total"], before + 1)
+        self.assertEqual(orders["orders"][0]["id"], order["id"])  # newest first
+        status, deliveries = self.get("/deliveries", f"orderId={order['id']}")
+        self.assertEqual(deliveries["total"], 1)
+        status, summary = self.get("/summary")
+        self.assertEqual((summary["orders"], summary["deliveredOrders"], summary["sandboxBalance"]), (4, 3, 4820))
+
+    def test_place_order_quantity_two_and_custom_buyer(self):
+        status, order = self.post("/orders", {"listingId": LISTING_IDS[4], "quantity": 2, "buyer": "friend.buyer"})
+        self.assertEqual(status, 201)
+        self.assertEqual((order["quantity"], order["unitPrice"], order["totalPrice"]), (2, 240, 480))
+        self.assertEqual(order["buyer"], "friend.buyer")
+        self.assertEqual(order["deliveries"][0]["recipient"], "friend.buyer")
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000 - 480)
+
+    def test_place_order_rejections(self):
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[0], "quantity": 4})  # 4 x 1600 = 6400 > 5000
+        self.assertEqual((status, body["error"]), (402, "insufficient_funds"))
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000)
+        self.assertEqual(self.get("/orders")[1]["total"], 3)  # nothing recorded
+
+        status, body = self.post("/orders", {"listingId": "b2000000-0000-4000-8000-000000000099"})
+        self.assertEqual((status, body["error"]), (404, "unknown_listing"))
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[0], "quantity": 0})
+        self.assertEqual((status, body["error"]), (400, "bad_quantity"))
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[0], "quantity": "2"})
+        self.assertEqual((status, body["error"]), (400, "bad_quantity"))
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[0], "quantity": True})
+        self.assertEqual((status, body["error"]), (400, "bad_quantity"))
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[0], "mode": "live"})
+        self.assertEqual((status, body["error"]), (400, "live_mode_unavailable"))
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[0], "mode": "credit"})
+        self.assertEqual((status, body["error"]), (400, "bad_mode"))
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[0], "buyer": "x" * 64})
+        self.assertEqual((status, body["error"]), (400, "bad_buyer"))
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[0], "buyer": "   "})
+        self.assertEqual((status, body["error"]), (400, "bad_buyer"))
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000)
+
+    def test_unlisted_listing_cannot_be_ordered(self):
+        with self.service.store._db:
+            self.service.store._db.execute("UPDATE listings SET status='unlisted' WHERE id=?", (LISTING_IDS[1],))
+        status, body = self.post("/orders", {"listingId": LISTING_IDS[1]})
+        self.assertEqual((status, body["error"]), (409, "listing_unlisted"))
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000)
+
+    def test_deliver_paid_order_and_retry_idempotency(self):
+        # seed order 3 (Island Hammock, L$240) is paid with a queued Direct Delivery
+        status, order = self.get(f"/orders/{ORDER_IDS[2]}")
+        self.assertEqual((order["status"], order["deliveries"][0]["status"]), ("paid", "queued"))
+        status, order = self.post(f"/orders/{ORDER_IDS[2]}/deliver")
+        self.assertEqual(status, 200)
+        self.assertEqual(order["status"], "delivered")
+        self.assertGreater(order["deliveredAt"], 0)
+        d = order["deliveries"][0]
+        self.assertEqual((d["status"], d["attempts"]), ("delivered", 1))
+        self.assertEqual(uuid.UUID(d["inventoryItemId"]).version, 4)
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000)  # already paid at seed time
+
+        # idempotent: second deliver returns the same result and does not touch the delivery
+        status, again = self.post(f"/orders/{ORDER_IDS[2]}/deliver")
+        self.assertEqual(status, 200)
+        self.assertEqual((again["status"], again["deliveredAt"]), ("delivered", order["deliveredAt"]))
+        self.assertEqual(again["deliveries"][0]["inventoryItemId"], d["inventoryItemId"])
+        self.assertEqual(again["deliveries"][0]["attempts"], 1)
+
+        # delivering an already delivered seeded order is also a no-op 200
+        status, o1 = self.post(f"/orders/{ORDER_IDS[0]}/deliver")
+        self.assertEqual((status, o1["status"]), (200, "delivered"))
+        status, body = self.post("/orders/0d000000-0000-4000-8000-000000000099/deliver")
+        self.assertEqual((status, body["error"]), (404, "unknown_order"))
+
+    def test_deliver_retries_failed_delivery(self):
+        order = self.service.order(ORDER_IDS[2])
+        d = self.service.store.load_deliveries()
+        target = next(x for x in d if x.order_id == ORDER_IDS[2])
+        target.mark_failed(1000, "asset server timeout")
+        self.service.store.update_delivery(target)
+        status, order = self.post(f"/orders/{ORDER_IDS[2]}/deliver")
+        self.assertEqual(status, 200)
+        self.assertEqual(order["status"], "delivered")
+        retried = order["deliveries"][0]
+        self.assertEqual((retried["status"], retried["attempts"], retried["error"]), ("delivered", 2, ""))
+
+    def test_cancel_paid_order_refunds_wallet_and_fails_queued_delivery(self):
+        status, order = self.post(f"/orders/{ORDER_IDS[2]}/cancel")
+        self.assertEqual(status, 200)
+        self.assertEqual(order["status"], "cancelled")
+        self.assertEqual(order["deliveries"][0]["status"], "failed")
+        self.assertEqual(order["deliveries"][0]["error"], "order cancelled")
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000 + 240)
+        summary = self.get("/summary")[1]
+        self.assertEqual((summary["orders"], summary["deliveredOrders"], summary["paidOrders"]), (3, 2, 0))
+
+        # idempotent: cancelling again does not double refund
+        status, again = self.post(f"/orders/{ORDER_IDS[2]}/cancel")
+        self.assertEqual((status, again["status"]), (200, "cancelled"))
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5240)
+
+        # cancelled orders can no longer be delivered
+        status, body = self.post(f"/orders/{ORDER_IDS[2]}/deliver")
+        self.assertEqual((status, body["error"]), (409, "order_not_deliverable"))
+
+    def test_cancel_delivered_order_rejected(self):
+        status, body = self.post(f"/orders/{ORDER_IDS[0]}/cancel")
+        self.assertEqual((status, body["error"]), (409, "order_not_cancellable"))
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000)
+        status, body = self.post("/orders/0d000000-0000-4000-8000-000000000099/cancel")
+        self.assertEqual((status, body["error"]), (404, "unknown_order"))
+
+    def test_cancel_pending_order_no_refund(self):
+        pending = Order(id=str(uuid.uuid4()), listing_id=LISTING_IDS[4], buyer="sandbox.buyer", quantity=1,
+                        unit_price=240, status="pending", mode="sandbox", created_at=1)
+        self.service.store.insert_order(pending)
+        status, order = self.post(f"/orders/{pending.id}/cancel")
+        self.assertEqual(status, 200)
+        self.assertEqual(order["status"], "cancelled")
+        self.assertEqual(self.get("/wallet")[1]["balance"], 5000)  # never charged, no refund
+        status, body = self.post(f"/orders/{pending.id}/deliver")
+        self.assertEqual((status, body["error"]), (409, "order_not_deliverable"))
+
+    def test_writes_persist_across_reopen(self):
+        status, order = self.post("/orders", {"listingId": LISTING_IDS[3]})
+        self.assertEqual(status, 201)
+        again = MarketplaceService(self.tmp)
+        try:
+            self.assertEqual(again.wallet()["balance"], 4820)
+            reloaded = again.order(order["id"])
+            self.assertEqual(reloaded["status"], "delivered")
+            self.assertEqual(reloaded["deliveries"][0]["inventoryItemId"], order["deliveries"][0]["inventoryItemId"])
+            self.assertEqual(again.stats()["orders"], 4)
+        finally:
+            again.close()
 
 
 if __name__ == "__main__":

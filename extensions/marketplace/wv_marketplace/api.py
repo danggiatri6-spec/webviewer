@@ -48,6 +48,25 @@ def build_app(service: MarketplaceService, version: str, ext_id: str = "marketpl
     def order(req, order_id):
         return service.order(order_id)
 
+    # ---- write API (sandbox only; host proxies POST /ext/marketplace/*) ----
+    @app.get("/wallet")
+    def wallet(req):
+        return service.wallet()
+
+    @app.post("/orders")
+    def place_order(req):
+        body = req.json_body()
+        from wv_ext import Response
+        return Response(service.place_order(body), status=201)
+
+    @app.post("/orders/<order_id>/deliver")
+    def deliver_order(req, order_id):
+        return service.deliver_order(order_id)
+
+    @app.post("/orders/<order_id>/cancel")
+    def cancel_order(req, order_id):
+        return service.cancel_order(order_id)
+
     @app.get("/deliveries")
     def deliveries(req):
         return service.deliveries(status=req.q("status"), order_id=req.q("orderId"), mode=req.q("mode"))
