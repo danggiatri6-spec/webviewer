@@ -98,3 +98,32 @@ The browser holds **no authority**: it renders whatever `state` says. If every c
 - No audio, no avatars/animations (first-person view only), no inventory/outfit/chat, no SL network protocol, no cloud session validation.
 - Rendering is deliberately lightweight (no PBR, shadows, reflections, LODs) — visual parity with the native viewer is not a goal of this prototype.
 - Rendering performance on software GL is ~3–5 fps; nothing here has been measured on a GPU-accelerated browser yet.
+## 10. Interaction layer & five-action Player mode (v1.1)
+
+- `InteractionMap` (`interactions.h/.cpp`) loads the optional sidecar `<pack>.interactions.json` (`--interactions <file>` overrides; explicit missing file is an error, implicit auto-discovery is optional). It validates model ids, numeric types, `eyeHeight` ∈ [0.3, 2.5], seat `range` ≥ 0, seat point inside `pointVisible`, pay presets positive integers ≤ `maxAmount` ∈ [1, 1 000 000]. `defaultsForScene()` makes every model touchable with a generic line when no sidecar exists.
+- `SceneRuntime` resolves GLB bounds: parses the GLB JSON chunk, reads `POSITION` accessor min/max, applies node quaternion/scale/position to the 8 corners (ignores parent hierarchy) → `ModelSpec.has_bounds/bounds_min/bounds_max/world_center`. Bounds feed both the `touch`/`pay` AABB tests on the host and are published in `/api/scene`.
+- Seat world position = model `worldCenter` + `offset` (region axes).
+- `PlayerWorld` adds `sitting/seat_id/eye_height`, `sitAt(...)`, `standUp()` (see protocol doc for exact tick gating). `state` carries `sitting`, `seatId`, `eyeHeight`.
+- `Host` adds WS handlers `chat`, `touch`, `sit`, `stand`, `pay`, a bounded in-memory chat ring (60 entries), player name (from sidecar `player.name`, default "访客"), and an in-memory sandbox wallet (`startingBalance`, integer `L$`). Every failure returns a structured reason; unknown message types stay `read_only`.
+- Token: `HostOptions.auth_token` (explicit `--token`, or auto-generated when binding non-loopback without one). Enforcement lives in the HTTP router + WS upgrade check (see protocol doc).
+
+## 11. Standalone lightweight web mode (no C++ process)
+
+```
+web/scenes/coastal/scene.json   ← tools/export_web_bundle.py (snapshot of /api/session + /api/scene
+                                   taken from a real webviewer-host run, plus decoded height grid)
+web/src/localhost.js            ← LocalHost: in-browser implementation of webviewer-player/1
+web/src/main.js                 ← fetch('/api/session') fails → load ./scenes/coastal/scene.json →
+                                   new LocalHost(bundle, handlers); HUD badge "本地 Web 模拟"
+```
+
+- `main.js` first tries the hosted REST endpoints (attach token header if present). If they fail (static hosting / no host process) it loads the static bundle, sets `sceneDesc.assetBase = './scenes/coastal/'` (models/terrain/sky loaders use `assetBase || '/assets/'`), and connects a `LocalHost` instance instead of `NetClient`. The rest of the UI (HUD, chat, pay modal, hints, input sampler) is identical, and asset paths stay relative so the bundle works from any sub-path.
+- `LocalHost` mirrors the C++ rules: bilinear terrain `groundZAt` from the exported normalized grid (same `[y*gridW+x]` indexing), bounds + single-layer polygon `pointVisible`, PlayerWorld step (walk 3 / run 6 / fly 4 ×1.6, gravity 9.8, jump 5, pitch ±1.45), sit/stand, AABB ray/distance touch tests, chat sanitize + 250 ms rate limit + 60-line log, pay validation with receipts. Wallet balance persists in `localStorage` under `wv_wallet_<sceneId>` (sandbox only; stale/invalid values fall back to `startingBalance`).
+- `tools/export_web_bundle.py` copies the assets referenced by the scene (`heightmap`, `splatmap`, equirect image, model GLBs) into the bundle dir preserving pack-relative paths, and decodes the 8-bit PNG heightmap with `zlib` (stdlib only).
+- Trade-off: `LocalHost` is a JS re-implementation, not shared code. The planned step is to compile `local_scene_pack + visibility_policy + player_world + interactions` to WebAssembly and swap it in behind the same `LocalHost` interface.
+
+## 12. PC → phone streaming boundary
+
+- `--bind 0.0.0.0` exposes REST/WS on the LAN; without `--token` the host mints a random 32-hex token and prints `http://<host>:<port>/?token=<t>`.
+- The token is a capability for one host session: anyone with the URL + token can connect as a Player (read-only, sandbox wallet). It is not user authentication; run only on trusted networks or put it behind a TLS reverse proxy.
+- Non-GET requests are still `405`; scene mutation message types are still `read_only`; the pay action only changes the in-memory sandbox balance.

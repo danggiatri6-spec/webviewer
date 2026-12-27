@@ -167,3 +167,40 @@ Constants: `tickRate = 30`, `eyeHeight = 1.7 m`, walk `3 m/s`, run `6 m/s`, fly 
 | any other `GET`/`HEAD` | static file from `--web-root`; `..` segments, backslash/NUL, or canonical paths outside the root → `400 {"error":"bad_path"}`; missing files → `404` |
 
 All responses are sent with `Connection: close`; the host binds `127.0.0.1` by default (`--bind` to change).
+## v1.1 additions — five Player-mode actions (walk / chat / touch / sit / pay)
+
+Backwards compatible: protocol string stays `webviewer-player/1`, unknown types are still rejected with `read_only`.
+
+### Client → Host
+
+| type | fields | notes |
+|---|---|---|
+| `chat` | `text: string` | control chars stripped, trimmed, UTF-8 truncated to 240 bytes, non-empty (`bad_chat`); ≥250 ms between player messages (`chat_too_fast`) |
+| `touch` | `entity?: string` | with `entity`: must be a touchable model and eye→AABB distance ≤ `touch.distance` (`out_of_reach` / `not_touchable`); without: ray from eye along yaw/pitch against touchable AABBs within each distance (`nothing_in_reach`) |
+| `sit` | `seat?: string` | seat id (or entity id) or nearest seat within `range` (`unknown_seat` / `seat_out_of_range` / `no_seat_in_range` / `sit_failed`) |
+| `stand` | — | requires `sitting` (else `stand_result{ok:false,reason:"not_sitting"}`) |
+| `pay` | `entity: string, amount: number` | target must be a pay target (`not_payable`); amount integer 1..`maxAmount` (`bad_amount`); balance ≥ amount (`insufficient_funds`); sandbox balance is deducted, receipt `rcpt_000001…` |
+
+### Host → Client
+
+- `hello_ok` additionally carries `player:{name}` and `wallet:{currency, balance}`.
+- `chat_log {messages:[chat…]}` is sent right after `hello_ok`/initial `state` (last 60 entries).
+- `state` additionally carries `sitting:bool`, `seatId:string`, `eyeHeight:number` (1.7 standing, seat eye height when sitting).
+- `chat {channel:"local", from:"player", name, text, timeMs}` for player lines; object replies use `from:"object", entity, name:<label>, text:<say | thank>`. `%amount` in `pay.thank` is replaced.
+- `touch_result {ok:true, action:"touch", entity, label, say, distance}` or `{ok:false, action:"touch", reason:"out_of_reach"|"not_touchable"|"nothing_in_reach", entity?, label?, distance?}`. A successful touch also broadcasts the object's `say` line in chat.
+- `sit_result {ok:true, seatId, entity, label}` (plus a `state` push); `stand_result {ok:true|false, reason?}` (plus `state` push).
+- `pay_result {ok, reason?, message?, currency, balance}`; on success `{ok:true, receiptId, entity, label, amount, currency, balance, timeMs}` plus a `wallet {currency, balance}` broadcast and the target's thank-you chat line. Failures always include `currency` and the unchanged `balance`.
+- `error.code` additions: `bad_chat`, `chat_too_fast`, `unknown_seat`, `seat_out_of_range`, `no_seat_in_range`, `sit_failed`; pay failures are returned in `pay_result.ok=false` rather than `error`.
+
+### Sitting semantics (PlayerWorld)
+
+- `sit` requires the seat point to satisfy `pointVisible`; it teleports the player to the seat, clears pending input, sets `sitting=true`, `onGround=false`, `flying=false`, and applies the seat eye height (allowed 0.3–2.5 m).
+- While sitting, look/yaw/pitch still work; fly/jump/vertical are ignored; any movement intent (moveForward/moveStrafe/jump) first calls `standUp()` (tries 0.45 m behind the seat yaw, falls back to the seat spot, fail-closed to stay seated) and returns from the tick.
+- `stand` / auto-stand returns eye height to 1.7 m.
+
+### Access token (PC → phone streaming)
+
+- Loopback `--bind` (127.*, localhost, ::1) → no token required.
+- Non-loopback `--bind` (e.g. `0.0.0.0`) without `--token` → host generates a random 32-hex token and prints `auth token required for API/assets/ws: http://<host>:<port>/?token=<t>`.
+- `--token <t>` applies even on loopback.
+- When a token is active, `/api/*`, `/assets/*` and `/ws/player` require `X-WebViewer-Token: <t>` or `?token=<t>` (constant-time comparison); missing/wrong → `401 {"error":"unauthorized"}` (WebSocket upgrade refused). Static files (`index.html`, JS, CSS) stay public so the page can read `?token=` from its URL, store it in `sessionStorage`, and attach it to its own requests.

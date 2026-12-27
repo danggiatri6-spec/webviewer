@@ -1,126 +1,153 @@
 # InRealm WebViewer — Hybrid C++ + three.js Player Mode
 
-An experimental reimplementation of the Second Life / InRealm **Player Mode** (read-only experience) with a hybrid architecture:
+An experimental reimplementation of the InRealm **Player Mode** (read-only experience) with a hybrid architecture, scoped to the **five basic Player-mode actions**:
 
-- **C++ (authoritative host)** — loads and validates `.inrealm` local scene packs, decodes the PNG heightmap, builds the unified visibility policy (layer Z ranges + footprint polygon), owns the authoritative player state (walking, running, jumping, flying, terrain following, collision/bounds), and exposes it over a loopback HTTP + WebSocket server.
-- **Web / three.js (view layer)** — renders the world (sky, terrain mesh, water, GLB models), captures keyboard/mouse/touch input, draws the HUD, and simply **follows** the state streamed by the C++ host. The browser never decides where the player is.
+| Action | Desktop | Touch | Behaviour |
+|---|---|---|---|
+| 行走 Walk | `W A S D` (+ `Shift` run), `Space` jump, mouse look | joystick + drag look + Jump | 30 Hz authoritative state, terrain-following, layer-bounds gate |
+| 聊天 Chat | `Enter` → type → `Enter` | 💬 button | local channel, 240-byte UTF-8 limit, 250 ms rate limit, last 60 lines replayed on join |
+| 触碰 Touch | `E` or left click (crosshair) | 👆 button | ray/AABB reach check, object replies in chat |
+| 坐下 Sit | `X` toggles sit / stand | 🪑 button | seat from `interactions` sidecar, seated eye height, any move/jump stands up |
+| 付款 Pay | `P` → preset / amount → confirm | 💰 button | sandbox `L$` wallet (no real money), receipts, thank-you line |
+
+Two interchangeable run modes drive the **same** front-end, HUD and protocol (`webviewer-player/1`):
+
+1. **PC host / streaming mode** — `webviewer-host` (C++) is authoritative; bind loopback for desktop or `0.0.0.0` to stream to a phone on the same network (auto access token).
+2. **Standalone lightweight web mode** — no C++ process: any static file server serving `web/` works; the page falls back to `web/scenes/coastal/scene.json` and `LocalHost.js`, an in-browser simulation of the same rules (pair with a phone-friendly static host for "open the link and walk in").
+
+```
+┌────────────────────── C++ host process (webviewer-host) ──────────────────────┐
+│ SceneRuntime         InteractionMap          PlayerWorld        Host          │
+│ ├ LocalScenePack     ├ touchables/seats/pay  ├ walk/run/jump   ├ HTTP /api/* │
+│ ├ PNG heightmap      ├ sidecar *.interactions├ sit / stand     │  /assets/*  │
+│ ├ layers/visibility  └ sandbox wallet        └ 30 Hz state      └ WS /ws/player│
+└──────────────────────────────────────┬────────────────────────────────────────┘
+                                       │ HTTP + WS  (or, in standalone mode,
+┌──────────────────────────────────────┴────────────────────────────────────────┐
+│ three.js front-end (web/)  main.js → NetClient | LocalHost                     │
+│ world: sky · terrain · water · models    ui: hud (status/wallet/chat/hint)     │
+│ input: keyboard+mouse / touch joystick+buttons → input / chat / touch / sit / pay │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
 
 The web side can never modify the scene: every creator/editor message (`edit`, `create_entity`, `delete_entity`, `publish`, …) is rejected with `error.code = "read_only"`, and non-GET HTTP requests return `405`.
-
-```
-┌──────────────────────────── C++ host process (webviewer-host) ────────────────────────────┐
-│  SceneRuntime (scene.cpp)              PlayerWorld (player_world.cpp)   Host (host.cpp)    │
-│  ├─ LocalScenePack: ZIP + JSON validate ├─ authoritative state (30 Hz)  ├─ HTTP: /api/*,   │
-│  ├─ PNG heightmap → HeightField        ├─ walk/run/jump/fly physics     │   /assets/*, web │
-│  ├─ layers from visibility_policy      ├─ groundZAt (bilinear)          │   static files   │
-│  └─ water/models/environment           └─ pointVisible() gate            └─ WS /ws/player   │
-└───────────────────────────────────────────────┬──────────────────────────────────────────┘
-                      HTTP (scene JSON, pack assets)│ WS webviewer-player/1 (input ↑, state ↓ 30 Hz)
-┌───────────────────────────────────────────────┴──────────────────────────────────────────┐
-│  three.js front-end (web/)  sky.js · terrain.js · water.js · models.js · world.js          │
-│  input.js (kbd/mouse/touch, 33 ms sampler) → net.js → HUD (ui/hud.js)                      │
-└────────────────────────────────────────────────────────────────────────────────────────────┘
-```
 
 ## Quick start
 
 Requirements: C++17 compiler, CMake ≥ 3.16, zlib (`zlib1g-dev`), and a modern browser. Node 22+ is only needed for the protocol test; Python 3 + Playwright only for the browser test.
 
 ```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo   # tests enabled by default
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 
-./build/native/webviewer-host \
-  --pack demo/coastal-demo.inrealm \
-  --web-root web \
-  --library /tmp/wv-library \
-  --port 8040
+# Desktop (loopback, no token)
+./build/native/webviewer-host --pack demo/coastal-demo.inrealm --web-root web \
+    --library /tmp/wv-library --port 8040
+# → open http://127.0.0.1:8040/
+
+# PC → phone streaming on the LAN (auto-generates an access token, prints the URL)
+./build/native/webviewer-host --pack demo/coastal-demo.inrealm --web-root web \
+    --library /tmp/wv-library --port 8040 --bind 0.0.0.0
+# → prints: auth token required ... http://<pc-ip>:8040/?token=<token>
+#   open that URL in the phone browser (same Wi-Fi)
+
+# Standalone lightweight web mode (no host process at all)
+python3 -m http.server 8080 --directory web
+# → open http://127.0.0.1:8080/  (serves the static bundle web/scenes/coastal/)
 ```
 
-Then open <http://127.0.0.1:8040> — click **"点击进入"** to lock the pointer.
+Re-exporting the static bundle after changing the scene pack or interactions:
 
-Options: `--bind <addr>` (default `127.0.0.1`), `--port 0` for an ephemeral port, `--spawn x,y[,yaw]` (meters, yaw in degrees), `--verbose`, `--help`.
-Defaults: `--library` → `$XDG_DATA_HOME/webviewer/library` or `~/.local/share/webviewer/library`; `--web-root` → `WEBVIEWER_WEB_ROOT`, `../web` beside the exe, or `./web`.
+```bash
+python3 tools/export_web_bundle.py --pack demo/coastal-demo.inrealm \
+    --host-bin build/native/webviewer-host --out web/scenes/coastal
+```
 
 ### Controls (Player Mode)
 
-| Input | Action |
-| --- | --- |
-| `W A S D` / arrows | walk (camera-yaw relative) |
-| `Shift` | run |
-| `Space` | jump; in fly mode, ascend (hold) |
-| `F` | toggle fly mode (toggle down descends) |
-| Mouse drag / pointer lock | look (yaw + pitch, pitch clamped) |
-| `C` or `Ctrl` | in fly mode, descend (hold) |
-| Touch joystick + buttons | mobile layout (shown on narrow screens) |
+- Desktop: `W A S D` walk, `Shift` run, `Space` jump, mouse look (click canvas to lock pointer), `E` / left click touch, `X` sit/stand, `P` pay, `Enter` chat, `Esc` close chat/pay. `F` debug fly.
+- Touch: left joystick, right-side drag look, buttons 👆 Touch / 🪑 Sit / 💰 Pay / 💬 Chat / Jump.
+- Secrets: token comes from `?token=` in the URL, kept in `sessionStorage`, sent as `X-WebViewer-Token` on `fetch` and `?token=` on the WebSocket.
 
 ## Repository layout
 
 ```
 native/
-  include/webviewer/   json.h heightmap.h ws.h scene.h player_world.h host.h
-  src/                 implementations + main.cpp (CLI)
-  third_party/inrealm/ local_scene_pack.*  visibility_policy.*  (reused from sl-hybrid-viewer)
-  tests/test_main.cpp  native unit tests (no framework, 10 cases / 166 checks)
+  include/webviewer/{json,heightmap,visibility_policy,local_scene_pack,scene,interactions,player_world,host}.h
+  src/            scene.cpp · interactions.cpp · player_world.cpp · host.cpp · main.cpp
+  tests/test_main.cpp
 web/
   index.html app.css
-  src/main.js net.js input.js ui/hud.js world/{world,sky,terrain,water,models,pixels}.js
-  vendor/three/        three.js r170 (MIT) — three.module.js + GLTFLoader + BufferGeometryUtils
-tools/make_demo_pack.py   pure-stdlib generator for the demo .inrealm pack
-demo/coastal-demo.inrealm 129×129 heightmap island with lighthouse/dock/trees + water
-tests/e2e_protocol.mjs    Node 22 HTTP+WS protocol e2e (34 checks)
-tests/browser_e2e.py      Playwright headless Chromium e2e + screenshots
-docs/architecture.md      design: responsibilities, event loop, security boundary, embedding path
-docs/player-protocol-v1.md  WebSocket protocol webviewer-player/1
-docs/port-map.md          what was reused from sl-hybrid-viewer and what differs
-docs/screenshots/         generated by tests/browser_e2e.py
-THIRD_PARTY_NOTICES.md    provenance & licenses
+  src/            main.js · net.js · localhost.js · input.js
+  src/world/      world.js · sky.js · terrain.js · water.js · models.js · pixels.js
+  src/ui/hud.js
+  vendor/three/   three r170 (module + GLTFLoader)
+  scenes/coastal/ static bundle: scene.json (REST snapshot + height grid) + assets
+demo/             coastal-demo.inrealm + coastal-demo.interactions.json
+tools/            make_demo_pack.py · export_web_bundle.py
+tests/            e2e_protocol.mjs · browser_e2e.py
+docs/             architecture.md · player-protocol-v1.md · port-map.md · screenshots/
 ```
+
+## Interaction map (`*.interactions.json`)
+
+The `.inrealm` manifest schema cannot carry interaction data, so touchables, seats and pay targets live in an optional sidecar next to the pack (`<pack>.interactions.json`, auto-discovered; override with `--interactions <file>`):
+
+```json
+{
+  "player": { "name": "访客" },
+  "wallet": { "currency": "L$", "startingBalance": 1000 },
+  "models": {
+    "bench":  { "label": "观海长椅", "touch": { "say": "长椅正对着海湾。", "distance": 6 },
+                "seat": { "id": "bench_seat", "offset": [0, 0, 0.6], "yaw": -158, "eyeHeight": 0.85, "range": 3.0 } },
+    "tip_jar":{ "label": "小费箱", "touch": 6,
+                "pay": { "label": "小费箱", "thank": "叮！小费箱收到了你投的 L$%amount，谢谢！", "presets": [5, 10, 25], "maxAmount": 500 } }
+  }
+}
+```
+
+- `touch`: `false` disables, a number sets reach distance, an object sets `{say, distance}`; `say` is spoken by the object in chat after a successful touch.
+- `seat`: world seat position = model `worldCenter` + `offset` (region axes, not rotated by the model); `yaw` in degrees; `eyeHeight` ∈ [0.3, 2.5]; `range` = allowed horizontal distance from the player (default 2.5).
+- `pay`: `presets` positive integers, `maxAmount` 1..1 000 000, `thank` supports `%amount`.
+- Models without an entry default to touchable with a generic line; unknown model ids, out-of-range values or seats outside the layer bounds fail host startup.
+- The wallet is a **sandbox** balance: in host mode it lives in host memory (reset on restart); in standalone mode it is persisted in browser `localStorage` (`wv_wallet_<sceneId>`). No real payment, ever.
 
 ## Host API in one glance
 
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /api/health` | liveness: `{ok:true, app:"webviewer"}` |
-| `GET /api/session` | `{protocol:"webviewer-player/1", mode:"local", playerMode:"player", readOnly:true, scene:{id,title,formatVersion}}` |
-| `GET /api/scene` | full scene description: `scene`, `world` (anchor/bounds/eyeHeight/ceilingZ/hasTerrain/hasWater), `water`, `environment`, `models`, `layers`, `policy` |
-| `GET /assets/<pack-relative-path>` | bytes of an asset that exists in the installed pack (exact match only; 404 otherwise) |
-| `GET /ws/player` | WebSocket `webviewer-player/1` — see [docs/player-protocol-v1.md](docs/player-protocol-v1.md) |
-| anything else | static files from `--web-root` (no `..`, canonical-prefix checked), `/favicon.ico` → 204. Any non-GET/HEAD request anywhere → `405` |
+- `GET /api/session` → `{app, protocol, mode, playerMode:"player", readOnly:true, player:{name}, features:["walk","chat","touch","sit","pay"], scene}`; `mode` is `"local"` for the demo pack.
+- `GET /api/scene` → scene metadata, world (anchor, bounds, terrain, layers), water, environment, models (with `worldCenter` + `bounds`), and `interactions` (touchables / seats / payTargets / wallet with live balance).
+- `GET /assets/<pack-relative-path>` → pack assets; `GET /<web>` → static front-end.
+- `WS /ws/player` → `webviewer-player/1` (see `docs/player-protocol-v1.md`).
+- Access token: loopback binds need none; non-loopback `--bind` without `--token` auto-generates a random 32-hex token. With a token, `/api/*`, `/assets/*`, `/ws/player` require `X-WebViewer-Token` or `?token=` (constant-time compare, otherwise `401 {"error":"unauthorized"}`); `index.html` stays publicly loadable so the page can read `?token=` from the URL.
+- CLI: `--pack <file> [--web-root web] [--library dir] [--bind host] [--port n] [--token t] [--interactions f] [--spawn x,y[,yaw]] [--verbose]`. With `--bind 0.0.0.0` the host also prints a `LAN (phone / same Wi-Fi): http://<ip>:<port>/?token=<t>` line per non-loopback IPv4 interface.
 
 ## Tests
 
 ```bash
-# 1) native unit tests (JSON, RFC6455 frames, PNG filters, visibility policy, pack load, PlayerWorld)
-ctest --test-dir build --output-on-failure
-
-# 2) protocol e2e: spawns the host on a free port, checks REST + WS, input authority, read-only rejection
-node tests/e2e_protocol.mjs
-
-# 3) browser e2e: headless Chromium (SwiftShader) screenshots + movement/jump/fly/mobile checks
-python3 tests/browser_e2e.py        # writes docs/screenshots/*.png
+ctest --test-dir build --output-on-failure          # native unit tests (12 cases, 253 checks)
+timeout 90 node tests/e2e_protocol.mjs               # host REST + WS protocol e2e (incl. token case)
+timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five actions + mobile, host & standalone
 ```
 
-Verified on this machine (Ubuntu 22.04, g++ 11.4, cmake 3.22, ninja, Node v22.24, Python 3.12 + Playwright + system Chromium):
-
-- `ctest`: 10/10 cases PASS — 166 checks, 0 failures.
-- `node tests/e2e_protocol.mjs`: 34/34 PASS.
-- `python3 tests/browser_e2e.py`: PASS (walk `x 0 → 4.9`, jump apex `24.90` → lands `23.70`, fly ascends to the layer ceiling `z = 28.0`, mobile touch UI visible, no console errors). SwiftShader software rendering runs at ~3–5 fps — expected without a GPU.
+- Native: JSON, RFC6455, PNG filters, visibility policy, pack load, GLB bounds + interactions validation, PlayerWorld walk/jump/fly + sit/stand/auto-stand.
+- Protocol e2e: REST fields, hello/welcome payloads, chat (rate-limit/empty/bad type), touch (reach/ray/nothing), sit/stand/unknown seat, pay (bad amount / not payable / insufficient funds / balance chain 1000→990→510→10), token 401/200/WS.
+- Browser e2e (`tests/browser_e2e.py`): in **both** host and standalone modes: connect, walk, touch, sit/stand, chat, pay (preset L$10 → 990 L$, thank-you line), over-limit rejection + Esc, mobile layout with the five action buttons. Screenshots in `docs/screenshots/`: `player-host*.png`, `player-standalone*.png`, `player-mobile.png`.
 
 ## Screenshots
 
-Generated by the headless browser test from the demo pack:
-
-- `docs/screenshots/player-ground.png` — ground view: grass slope, lighthouse, tree, sea, HUD showing host state.
-- `docs/screenshots/player-fly.png` — fly mode clamped at the layer ceiling (`z = 28.0`).
-- `docs/screenshots/player-mobile.png` — narrow viewport touch controls.
+| | |
+|---|---|
+| `docs/screenshots/player-host.png` | desktop, C++ host, after the five-action script |
+| `docs/screenshots/player-host-sit.png` | seated on 观海长椅 (`bench_seat`), seated eye height, sea view |
+| `docs/screenshots/player-host-pay.png` | pay modal (presets L$5/10/25, sandbox notice, amount field) |
+| `docs/screenshots/player-standalone.png` | standalone static mode (HUD badge "本地 Web 模拟") |
+| `docs/screenshots/player-mobile.png` | 390×844 phone viewport with joystick + Touch/Sit/Pay/Chat/Jump |
 
 ## Scope & honest limitations
 
-This is **InRealm Local Player Mode** (a self-contained `webviewer-host` prototype), not a drop-in Second Life viewer:
-
-- **Not implemented yet**: SL login / region protocol (`secondlife://` circuit, caps, UDP), Cloud session validation (`libcurl` headers were unavailable on the build machine — no cloud code path exists), audio/voice, avatar rigging/animation (the view is first-person only), inventory/outfits, chat.
-- **Read-only by construction**: there is no Creator/Editor code path in the host.
-- **Only tested on**: Linux x86_64 (Ubuntu 22.04) with g++ and headless Chromium/SwiftShader. Not built with MSVC, not run on Windows, and not yet embedded inside the SL Viewer (CEF/WebView2) — see [docs/architecture.md](docs/architecture.md) for the intended embedding path.
-- **Rendering differences vs. the native viewer**: no PBR/shadows/water reflections, no skirt geometry, no model LODs — see [docs/port-map.md](docs/port-map.md).
-- The viewer-side `sl-hybrid-viewer` remains the production reference for rendering; this repo is the web-hybrid experiment.
+- Verified on Linux x86_64 only (no MSVC build, no Windows run); browser e2e runs under SwiftShader software GL (≈1–5 fps in headless CI — movement is driven by the 33 ms sampler, not by frame rate).
+- No Second Life login, no real region connection, no avatars (first-person camera only), no audio/voice, no inventory, no Creator mode.
+- Standalone mode scripts `LocalHost.js` in JS mirroring the C++ rules (bilinear terrain, layer/bounds gate, PlayerWorld step, interactions); it is a re-implementation, not shared code. A WebAssembly core built from the same C++ modules is the planned next step.
+- The `.inrealm` demo pack is procedural (`tools/make_demo_pack.py`), not a captured SL region; arbitrary packs work as long as they follow the v2 `.inrealm` layout and reference PNG/GLB assets.
+- PC → phone streaming was verified with token auth on loopback (protocol e2e) and static standalone in headless Chromium, not yet on real multi-device hardware.
+- This is a standalone prototype; wiring it as the "Lite mode" entry inside the InRealm Viewer front-end is not part of this repo.

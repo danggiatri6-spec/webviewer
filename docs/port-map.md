@@ -48,3 +48,15 @@ Only change made on copy: `#include` lines adjusted to same-directory names. No 
 - Scene packs: same `.inrealm` v1/v2 accepted by the Viewer's `local_pack` validator; a pack that installs in the Viewer installs here and vice versa (demo pack was generated independently by `tools/make_demo_pack.py` following the v2 manifest rules).
 - Coordinate/layer semantics are shared, including yaw=0 → +X and layer Z ranges, so a future native↔web bridge can pass the same values without conversion.
 - Rendering is deliberately lighter than the native viewer; visual parity is not a goal of this prototype.
+## v1.1 — five-action Player mode & standalone mode
+
+| Upstream (sl-hybrid-viewer / InRealm) | webviewer | Notes |
+|---|---|---|
+| `inrealm_local_scene_pack` / `inrealm_visibility_policy` | `local_scene_pack.*` / `visibility_policy.*` | reused from the InRealm viewer core |
+| Player Mode movement (walk/jump/fly, terrain follow) | `player_world.cpp` | simplified: no avatar collision, no physics objects |
+| Player Mode sitting | `PlayerWorld::sitAt/standUp` | seat data from sidecar, seated eye height, auto-stand |
+| In-world object interaction | `interactions.cpp` + host `touch`/`pay` | only touch (line/AABB) and sandbox pay; no scripts, no permissions, no real L$ |
+| Local chat | host `chat` ring (60) | local channel only; no IM/friends/group chat |
+| Avatar / outfit / animation | — | first-person camera only |
+| Creator mode / edit / publish | — | rejected with `read_only` |
+| Mobile web stream gateway / companion sidecar | `webviewer-host --bind 0.0.0.0` + token, or static bundle + `LocalHost` | standalone JS simulation mirrors rules; WASM shared core is future work |
