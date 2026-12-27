@@ -266,6 +266,50 @@ try {
     g = await getJson(host2.base, '/ext/marketplace/deliveries?status=queued', { 'X-WebViewer-Token': SECRET });
     check('marketplace queued Direct Delivery targets Received Items',
       g.status === 200 && g.body.total === 1 && g.body.deliveries[0].folder === 'Received Items' && g.body.deliveries[0].method === 'direct_delivery', JSON.stringify(g.body.deliveries && g.body.deliveries[0].folder));
+
+    // Write API through the host proxy: POST /ext/marketplace/* (sandbox 下单 → 扣款 → Direct Delivery)
+    const authHeaders = { 'X-WebViewer-Token': SECRET, 'Content-Type': 'application/json' };
+    const postJson = async (p, body) => {
+      const res = await fetch(`${host2.base}${p}`, { method: 'POST', headers: authHeaders, body: JSON.stringify(body || {}) });
+      let parsed = null;
+      try { parsed = await res.json(); } catch (_) { /* ignore */ }
+      return { status: res.status, body: parsed };
+    };
+    g = await getJson(host2.base, '/ext/marketplace/wallet', { 'X-WebViewer-Token': SECRET });
+    check('marketplace sandbox wallet starts at L$5000', g.status === 200 && g.body.balance === 5000 && g.body.mode === 'sandbox', JSON.stringify(g.body));
+    let wr = await postJson('/ext/marketplace/orders', { listingId: 'b2000000-0000-4000-8000-000000000004', quantity: 1 });
+    const placed = wr.body || {};
+    const placedDelivery = (placed.deliveries && placed.deliveries[0]) || {};
+    check('POST /ext/marketplace/orders -> 201 delivered sandbox order (下单→扣款→投递)',
+      wr.status === 201 && placed.status === 'delivered' && placed.mode === 'sandbox' && /^sandbox-pay-/.test(placed.paymentRef || '') &&
+      placed.paidAt > 0 && placed.deliveredAt >= placed.paidAt && placed.totalPrice === 180,
+      JSON.stringify({ status: placed.status, ref: placed.paymentRef, price: placed.totalPrice }));
+    check('Direct Delivery landed a new Received Items row with an inventory item UUID',
+      placedDelivery.status === 'delivered' && placedDelivery.folder === 'Received Items' && placedDelivery.attempts === 1 &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(placedDelivery.inventoryItemId || ''),
+      JSON.stringify({ folder: placedDelivery.folder, item: placedDelivery.inventoryItemId }));
+    g = await getJson(host2.base, '/ext/marketplace/wallet', { 'X-WebViewer-Token': SECRET });
+    check('sandbox wallet debited exactly once: 5000 -> 4820', g.status === 200 && g.body.balance === 4820, JSON.stringify(g.body.balance));
+    g = await getJson(host2.base, '/ext/marketplace/summary', { 'X-WebViewer-Token': SECRET });
+    check('marketplace summary reflects the new order: 4 orders (3 delivered), balance 4820',
+      g.status === 200 && g.body.orders === 4 && g.body.deliveredOrders === 3 && g.body.sandboxBalance === 4820, JSON.stringify({ orders: g.body.orders, delivered: g.body.deliveredOrders }));
+    wr = await postJson('/ext/marketplace/orders', { listingId: 'b2000000-0000-4000-8000-000000000001', quantity: 4 });
+    check('POST orders over balance -> 402 insufficient_funds, wallet untouched',
+      wr.status === 402 && wr.body.error === 'insufficient_funds' && (await getJson(host2.base, '/ext/marketplace/wallet', { 'X-WebViewer-Token': SECRET })).body.balance === 4820,
+      JSON.stringify(wr.body && wr.body.error));
+    wr = await postJson('/ext/marketplace/orders', { listingId: 'b2000000-0000-4000-8000-000000000004', mode: 'live' });
+    check('POST orders with mode=live -> 400 live_mode_unavailable', wr.status === 400 && wr.body.error === 'live_mode_unavailable', JSON.stringify(wr.body && wr.body.error));
+    wr = await postJson('/ext/marketplace/orders/0d000000-0000-4000-8000-000000000003/deliver');
+    check('POST /orders/<seed paid order>/deliver -> delivered (retry path)',
+      wr.status === 200 && wr.body.status === 'delivered' && wr.body.deliveries[0].status === 'delivered' && wr.body.deliveries[0].attempts === 1,
+      JSON.stringify(wr.body && wr.body.status));
+    wr = await postJson('/ext/marketplace/orders/0d000000-0000-4000-8000-000000000001/cancel');
+    check('POST cancel on delivered order -> 409 order_not_cancellable', wr.status === 409 && wr.body.error === 'order_not_cancellable', JSON.stringify(wr.body && wr.body.error));
+    // Player-mode read-only gate stays intact outside extension namespaces
+    const ro = await fetch(`${host2.base}/api/scene`, { method: 'POST', headers: { 'X-WebViewer-Token': SECRET }, body: '{}' });
+    check('POST /api/scene still rejected (405) after opening POST on /ext/*', ro.status === 405, `HTTP ${ro.status}`);
+    wr = await postJson('/ext/core.scene/orders', {});
+    check('POST to a locked core module under /ext -> 404', wr.status === 404, `HTTP ${wr.status}`);
     } finally {
     await stopHost(host2);
   }

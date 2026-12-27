@@ -50,7 +50,7 @@ webviewer-host (C++)
 | ext `marketplace` | 市场目录 + 订单 + Direct Delivery（0.2.0） | `llfloatermarketplace` / `economy` / `direct_delivery` | 可选，默认关闭 |
 | 暂不做扩展 | 登录网关、Caps/UDP 区域连接、Creator 构建发布、Dullahan/CEF 媒体插件、完整延迟渲染 | — | 仍属后端/原生路线或砍掉 |
 
-> 这 4 个扩展是**只读数据面侧车**（Python 标准库，无第三方依赖），0.2.0 起全部重构在共享 SDK `extensions/_sdk/wv_ext.py` + 每模块 `wv_<id>` 包 + 独立 SQLite 之上（见 §11）。真实接入 SL 时，把登录后的 session 交给对应扩展进程（或后端 BFF）即可替换数据来源，接口与启停语义不变。
+> 这 4 个扩展是**本地数据面侧车**（Python 标准库，无第三方依赖；除 marketplace 的沙盒下单/扣款/投递写接口外均为只读），0.2.0 起全部重构在共享 SDK `extensions/_sdk/wv_ext.py` + 每模块 `wv_<id>` 包 + 独立 SQLite 之上（见 §11）。真实接入 SL 时，把登录后的 session 交给对应扩展进程（或后端 BFF）即可替换数据来源，接口与启停语义不变。
 
 ## 3. 扩展目录与 `manifest.json`
 
@@ -123,7 +123,7 @@ extensions/
 - 扩展只绑定 `127.0.0.1:<随机端口>`；不在 `0.0.0.0` 暴露。
 - 每个扩展实例有独立随机 token（`/dev/urandom`，32 hex），宿主代理时注入 `X-WV-Ext-Token`；token 只存在于宿主内存，`/api/extensions` 永远不返回它；直接访问扩展端口不带/带错 token 得到 `401`。
 - 浏览器的所有扩展调用都走宿主：`/ext/<id>/...` 与 `/api/*` 一样受 `--token`（LAN 串流自动生成）保护；未运行 → `503`，未知或核心模块 → `404`。
-- HTTP 方法门：`POST` 仅允许 `/api/extensions/*`；其余 `/api/*`、`/assets/*` 仍为只读，`POST /api/session` 等继续 `405`。
+- HTTP 方法门：`POST` 仅允许 `/api/extensions/*`（模块管理）与 `/ext/<id>/*`（运行中的扩展自己的写接口，仅当扩展声明了对应 POST 路由；未声明的路由由 SDK 回 `405`，未运行 `503`，未知/核心 `404`）；其余 `/api/*`、`/assets/*` 仍为只读，`POST /api/scene`、`POST /api/session` 等继续 `405`。
 - 清单约束：`entry` 必须落在扩展目录内、不可用 `required:true` 伪造核心、不可注入 id；`args` 直接 argv 传递不经 shell；清单上限 256 KB、解析深度受限（复用宿主 JSON 解析器）。
 - 日志文件 `0600`；宿主对代理响应有 2 MB 上限与 3 s 超时；`/ext/` 代理响应带 `Cache-Control: no-store`。
 - 已知限制（有意保留，未做）：无 cgroup/内存限额、无自动重启退避、无扩展签名校验——扩展被视为本地管理员安装的可信代码（和浏览器「加载解压缩的扩展」同级）。
@@ -136,7 +136,7 @@ extensions/
 | `POST /api/extensions/<id>/enable` | `200 {ok:true,id,action:"enable",extension:{…}}`；已运行则幂等返回；失败：`startup_failed` / `health_timeout` / `spawn_failed` → `500` |
 | `POST /api/extensions/<id>/disable` | `200 {ok:true,...state:"stopped",lastPid,lastSignal,lastExitCode}`；核心模块 → `400 {ok:false,error:"core_module_locked"}`；未知 → `404 unknown_extension`；清单无效 → `400 invalid_manifest` |
 | `POST /api/extensions/<id>/restart` | 杀旧进程组 + 重新拉起；其他错误同上 |
-| `GET /ext/<id>/<path>[?query]`（也支持 POST，请求体转发） | 反向代理到运行中扩展；`503 {error:"extension_not_running",id,state}`；`502 extension_unreachable`；未知/核心 `404` |
+| `GET|POST /ext/<id>/<path>[?query]` | 反向代理到运行中扩展（POST 转发请求体，供扩展自己的写接口使用，如 marketplace 沙盒下单）；`503 {error:"extension_not_running",id,state}`；`502 extension_unreachable`；未知/核心 `404` |
 
 `state` 取值：`stopped` · `starting` · `running` · `crashed` · `failed` · `invalid`。核心模块的 `state` 是 `embedded`。
 
@@ -173,7 +173,7 @@ extensions/
 | `inventory` | `/tree` · `/folders/<id\|名称>` · `/items?folder=&q=&type=&assetType=&worn=&limit=&offset=` · `/items/<id>` · `/search?q=` · `/worn` |
 | `social` | `/friends?online=&q=` · `/friends/<id>` · `/groups?q=` · `/groups/<id>` · `/ims?kind=&unread=` · `/ims/<id>` |
 | `media` | `/streams?kind=&parcel=&q=` · `/streams/<id>` · `/now-playing` |
-| `marketplace` | `/listings?q=&minPrice=&maxPrice=&category=&status=&sort=` · `/listings/<id>` · `/orders?status=&mode=&listingId=&buyer=` · `/orders/<id>` · `/deliveries?status=&orderId=&mode=` · `/deliveries/<id>` |
+| `marketplace` | GET `/listings?q=&minPrice=&maxPrice=&category=&status=&sort=` · `/listings/<id>` · `/orders?status=&mode=&listingId=&buyer=` · `/orders/<id>` · `/deliveries?status=&orderId=&mode=` · `/deliveries/<id>` · `/wallet`；POST `/orders`（沙盒下单→扣款→投递，`201`）· `/orders/<id>/deliver` · `/orders/<id>/cancel` |
 
 ## 8. 前端面板（Edge 扩展管理页风格）
 
@@ -190,14 +190,14 @@ extensions/
 ```bash
 cmake --build build
 ctest --test-dir build --output-on-failure            # webviewer_tests (326 checks) + extensions_unit (5 suites, 62 tests)
-timeout 90 node tests/e2e_extensions.mjs              # 扩展协议 e2e（56 项断言）
+timeout 90 node tests/e2e_extensions.mjs              # 扩展协议 e2e（67 项断言）
 timeout 420 python3 tests/browser_e2e.py --mode both  # 含面板交互 + 截图（host & standalone，每次运行使用全新临时目录）
 ```
 
 - 单测 `module_manager_manifest_validation_and_core_lock`：8 个目录的扫描结果（含路径穿越、绝对路径、`required:true`、非法 id、重复 id、坏 JSON、无清单目录），核心模块锁定，未知 id 拒绝。
 - 单测 `module_manager_enable_running_disable_kills_process`：真实拉起 Python 侧车 → `/health` 200 → token 校验（缺 token 401）→ 幂等 enable → disable 后 `kill(pid,0)` 返回 `ESRCH`、记录 `lastPid/lastSignal` → 重新 enable 得到新 PID → 绕过宿主 `SIGKILL` 后 `poll()` 报 `crashed` → `shutdown()` 杀干净 → 入口立即退出的扩展报 `startup_failed` 且退出码为 3。
-- 协议 e2e `tests/e2e_extensions.mjs`（56 项断言，每次启动宿主使用临时 `--library` / `--ext-log-dir` / `--ext-data-dir`）：清单/自启/核心锁定 400；enable 后 PID 存活、代理 `/health` 与查询参数转发（inventory 新种子 `15 个文件夹 · 22 件物品 · 5 件穿着中`、`/items?folder=Objects` 3 件、`/worn` 5 件、`/folders/Objects`）；直连扩展端口无 token → 401；disable 后进程死亡、代理 503、`lastPid` 与 `SIGTERM` 记录；重新 enable 换新 PID 且 SQLite 数据保留（仍 22 件、5 穿着）；重启 social 换新 PID 且旧 PID 死亡、`/friends?online=1` → 3；宿主 SIGTERM 退出时所有侧车被杀；`--token` 模式下 `/api/extensions`、`POST`、`/ext/*` 均要求宿主 token，media `/now-playing` playing，marketplace `/summary`（5 挂牌 · 3 订单 2 已投递 · sandbox）、`/listings?maxPrice=400&sort=price_asc` → [180,240,360]、已投递订单带 `paidAt/deliveredAt/paymentRef`、排队投递指向 `Received Items`。
-- 扩展单测 `tests/run_extension_tests.py`（`ctest` 的 `extensions_unit`，5 套件 62 例）：SDK（`open_sqlite` 的 WAL/NORMAL/busy_timeout、路由与 400/404/405、`q_int/q_flag/json_body`）、inventory 19、social 12、media 11、marketplace 17（详见 §11）。
+- 协议 e2e `tests/e2e_extensions.mjs`（67 项断言，每次启动宿主使用临时 `--library` / `--ext-log-dir` / `--ext-data-dir`）：清单/自启/核心锁定 400；enable 后 PID 存活、代理 `/health` 与查询参数转发（inventory 新种子 `15 个文件夹 · 22 件物品 · 5 件穿着中`、`/items?folder=Objects` 3 件、`/worn` 5 件、`/folders/Objects`）；直连扩展端口无 token → 401；disable 后进程死亡、代理 503、`lastPid` 与 `SIGTERM` 记录；重新 enable 换新 PID 且 SQLite 数据保留（仍 22 件、5 穿着）；重启 social 换新 PID 且旧 PID 死亡、`/friends?online=1` → 3；宿主 SIGTERM 退出时所有侧车被杀；`--token` 模式下 `/api/extensions`、`POST`、`/ext/*` 均要求宿主 token，media `/now-playing` playing，marketplace `/summary`（5 挂牌 · 3 订单 2 已投递 · sandbox）、`/listings?maxPrice=400&sort=price_asc` → [180,240,360]、已投递订单带 `paidAt/deliveredAt/paymentRef`、排队投递指向 `Received Items`；经宿主代理 `POST /ext/marketplace/orders`：钱包初始 L$5000 → 下单 L$180 → `201` 即刻 `delivered`（`paymentRef=sandbox-pay-…`、新 `inventoryItemId`、投递 `Received Items`）→ 钱包 L$4820、摘要 4 单 3 已投递；超额下单 `402 insufficient_funds` 钱包不变；`mode=live` → `400 live_mode_unavailable`；`POST /orders/<seed paid>/deliver` 续投成功；取消已投递订单 `409 order_not_cancellable`；`POST /api/scene` 仍 `405`、`POST /ext/core.scene/*` 仍 `404`。
+- 扩展单测 `tests/run_extension_tests.py`（`ctest` 的 `extensions_unit`，5 套件 74 例）：SDK（`open_sqlite` 的 WAL/NORMAL/busy_timeout、路由与 400/404/405、`q_int/q_flag/json_body`）、inventory 19、social 12、media 11、marketplace 29（含 SandboxWallet、下单→扣款→投递全链路、余额不足、超额/非法参数、续投重试、取消退款与幂等、跨重启持久化；详见 §11）。
 - 浏览器 e2e：每次运行创建独立临时 `--library` / `--ext-log-dir` / `--ext-data-dir` 并在结束时删除（扩展已有持久化 SQLite，避免上次回归的库存/好友/播放状态污染断言）；HUD 徽标 `1/4`；面板 7 个核心（无开关）+ 4 张扩展卡；social 自动运行且摘要「5 位好友（3 在线）· 2 个群」经代理显示；打开 inventory 开关 → 卡片 `运行中 · PID n · port`、进程真实存活（`os.kill(pid,0)`）、摘要「15 个文件夹 · 22 件物品 · 5 件穿着中」、徽标 `2/4`；关闭开关 → `已关闭 · 原 PID n 已终止（SIGTERM · 退出码 143）`、进程真实消失、徽标回到 `1/4`；关闭面板后无控制台报错；standalone 模式显示提示与 7 个锁定核心。
 
 ## 11. 模块重构规范（0.2.0）
@@ -230,9 +230,9 @@ extensions/
 | `inventory` | `LLPermissions`（五组掩码 + `fix()` 生效权限：owner=base&owner；everyone 永不含 modify；nextOwner=base&nextOwner）、`LLAssetType`/`LLInventoryType`/`LLFolderType` 数值、`LLSaleInfo`、物品 flags/subtype | 15 文件夹（root→13 子目录 + Outfits/Current Outfit）、22 物品、5 件当前穿着 | 19 |
 | `social` | `LLRelationship` 好友权限位（seeOnline/seeOnMap/modifyObjects）、群组角色、`LLIMModel` 会话（未读、最后一条消息、置顶排序） | 5 好友（3 在线）、2 群、3 条 IM 会话（3 未读） | 12 |
 | `media` | `LLParcel::getMusicURL`（parcel_audio）、`LLMediaEntry`（media_on_prim：home URL、auto play/loop/scale/zoom、controls=standard/mini、尺寸）、`LLStreamingAudio` 单流播放 | 3 条流（2 parcel + 1 prim）、s-001 播放中（`elapsedSec` 按 `started_at` 实时算，重启续播） | 11 |
-| `marketplace` | 挂牌 + **下单→扣款→Direct Delivery 投递到 `Received Items`**：`orders`（status 状态机 `ORDER_FLOW`、`paid_at`、`payment_ref`、`delivered_at`）与 `deliveries`（method、folder、attempts、`inventory_item_id`、error）；两表均带 `mode`（`sandbox`/`live`）+ CHECK 约束，`live` 订单必须显式交易号 | 5 挂牌（L$180–1600）、3 笔 sandbox 订单（2 已投递、1 已扣款待投递）、3 条投递记录（2 delivered、1 queued） | 17 |
+| `marketplace` | 挂牌 + **下单→扣款→Direct Delivery 投递到 `Received Items`**：`orders`（status 状态机 `ORDER_FLOW`、`paid_at`、`payment_ref`、`delivered_at`）、`deliveries`（method、folder、attempts、`inventory_item_id`、error）、`wallet`（沙盒余额）；订单/投递带 `mode`（`sandbox`/`live`）+ CHECK 约束与 FK，`live` 订单必须显式交易号 | 5 挂牌（L$180–1600）、3 笔 sandbox 订单（2 已投递、1 已扣款待投递）、3 条投递记录（2 delivered、1 queued）、钱包 L$5000 | 29 |
 
-> marketplace 目前只暴露只读查询；状态机与 `Delivery.mark_delivered/mark_failed` 已在模型层实现并有单测，后续开放写接口（下单/扣款/投递）时直接复用。
+> marketplace 0.3.0 已开放沙盒写接口：`POST /orders` 在一个服务层临界区内完成下单→扣款→建投递→投递（`pending→paid→delivering→delivered`），`POST /orders/<id>/deliver` 续投/重试 `queued`/`failed` 投递，`POST /orders/<id>/cancel` 取消 `pending`/`paid` 并退款。`live` 模式表结构已留好，写接口返回 `400 live_mode_unavailable`；投递产生的 `inventory_item_id` 目前只记录在 marketplace 的投递表里，尚未写回 inventory 扩展的库存库（接通真实 SL 会话时由 Direct Delivery 落到库存 `Received Items`）。
 
 ## 10. 后续可扩展方向
 
