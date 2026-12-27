@@ -17,7 +17,7 @@ for p in (MODULE_DIR, SDK_DIR):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from wv_ext import Request  # noqa: E402
+from wv_ext import ApiError, Request  # noqa: E402
 
 from wv_inventory import model  # noqa: E402
 from wv_inventory.api import build_app  # noqa: E402
@@ -26,11 +26,12 @@ from wv_inventory.model import (  # noqa: E402
     mask_to_names,
 )
 from wv_inventory.seed import (  # noqa: E402
-    F_CLOTHES, F_CURRENT_OUTFIT, F_OBJECTS, F_OUTFITS, F_SCRIPTS, OWNER, ROOT_ID,
+    F_CLOTHES, F_CURRENT_OUTFIT, F_INBOX, F_OBJECTS, F_OUTFITS, F_SCRIPTS, INBOX_NAME, OWNER, ROOT_ID,
 )
 from wv_inventory.service import InventoryService  # noqa: E402
 
-EXPECTED_SUMMARY = "15 个文件夹 · 22 件物品 · 5 件穿着中"
+EXPECTED_SUMMARY = "16 个文件夹 · 24 件物品 · 5 件穿着中"
+NEW_ITEM_ID = "a0000000-0000-4000-8000-0000000000c1"
 
 
 def call(app, method, path, query=None):
@@ -120,7 +121,7 @@ class ServiceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="wv-inventory-test-")
         self.service = InventoryService(self.tmp)
-        self.app = build_app(self.service, "0.2.0")
+        self.app = build_app(self.service, "0.3.0")
 
     def tearDown(self):
         self.service.close()
@@ -137,7 +138,7 @@ class ServiceTests(unittest.TestCase):
         again = InventoryService(self.tmp)
         try:
             self.assertEqual(again.summary_text(), EXPECTED_SUMMARY)
-            self.assertEqual(again.stats()["items"], 22)
+            self.assertEqual(again.stats()["items"], 24)
             self.assertEqual(len(again.worn()["items"]), 5)
         finally:
             again.close()
@@ -146,7 +147,7 @@ class ServiceTests(unittest.TestCase):
         status, body = self.get("/summary")
         self.assertEqual(status, 200)
         self.assertEqual(body["rootId"], ROOT_ID)
-        self.assertEqual((body["folders"], body["items"], body["worn"]), (15, 22, 5))
+        self.assertEqual((body["folders"], body["items"], body["worn"]), (16, 24, 5))
         self.assertEqual(body["text"], EXPECTED_SUMMARY)
         self.assertEqual(body["forSale"], 2)
 
@@ -155,20 +156,20 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertEqual(body["id"], "inventory")
-        self.assertEqual(body["version"], "0.2.0")
+        self.assertEqual(body["version"], "0.3.0")
         self.assertEqual(body["summary"], EXPECTED_SUMMARY)
 
     # -- tree / folders ----------------------------------------------------
     def test_tree_shape(self):
         status, body = self.get("/tree")
         self.assertEqual(status, 200)
-        self.assertEqual(body["folders"], 15)
-        self.assertEqual(body["items"], 22)
+        self.assertEqual(body["folders"], 16)
+        self.assertEqual(body["items"], 24)
         root = body["root"]
         self.assertEqual(root["id"], ROOT_ID)
         self.assertEqual(root["folderType"], "root_inventory")
         names = [c["name"] for c in root["children"]]
-        self.assertEqual(len(names), 13)
+        self.assertEqual(len(names), 14)
         self.assertIn("Objects", names)
         objects = next(c for c in root["children"] if c["name"] == "Objects")
         self.assertEqual(objects["count"], 3)
@@ -176,6 +177,9 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual([c["name"] for c in outfits["children"]], ["Current Outfit"])
         self.assertEqual(outfits["children"][0]["id"], F_CURRENT_OUTFIT)
         self.assertEqual(outfits["children"][0]["folderType"], "current_outfit")
+        inbox = next(c for c in root["children"] if c["name"] == INBOX_NAME)
+        self.assertEqual((inbox["id"], inbox["folderType"], inbox["folderTypeCode"], inbox["count"]),
+                         (F_INBOX, "inbox", 50, 2))
 
     def test_folder_by_name_and_id(self):
         status, body = self.get("/folders/Objects")
@@ -187,7 +191,11 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(body["folderTypeLabel"], "物件")
         status, body = self.get(f"/folders/{ROOT_ID}")
         self.assertEqual(status, 200)
-        self.assertEqual(len(body["children"]), 13)
+        self.assertEqual(len(body["children"]), 14)
+        status, body = self.get("/folders/Received%20Items")
+        self.assertEqual(status, 200)
+        self.assertEqual((body["id"], body["folderType"], body["count"]), (F_INBOX, "inbox", 2))
+        self.assertEqual({i["name"] for i in body["items"]}, {"Matte Lipstick Set", "Avatar Shape Pack"})
         status, body = self.get("/folders/Clothes")
         self.assertEqual(body["count"], 4)
         self.assertEqual(len(body["wornIds"]), 3)  # shirt + shoes + pants
@@ -210,17 +218,17 @@ class ServiceTests(unittest.TestCase):
         status, body = self.get("/items", "worn=1")
         self.assertEqual(body["total"], 5)
         status, body = self.get("/items", "worn=0")
-        self.assertEqual(body["total"], 17)
+        self.assertEqual(body["total"], 19)
         status, body = self.get("/items", "q=灯塔")
         self.assertEqual(body["total"], 3)
         status, body = self.get("/items", "limit=5&offset=20")
-        self.assertEqual((body["total"], body["count"]), (22, 2))
+        self.assertEqual((body["total"], body["count"]), (24, 4))
         status, body = self.get("/items", "limit=0")
         self.assertEqual(status, 400)
         status, body = self.get("/items", "worn=maybe")
         self.assertEqual(status, 400)
         status, body = self.get("/items")
-        self.assertEqual(body["total"], 22)
+        self.assertEqual(body["total"], 24)
 
     def test_item_detail_rights(self):
         # 灯芯绒外套: next owner gets copy+modify but not transfer
@@ -294,6 +302,69 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(resp.status, 404)
         self.assertEqual(resp.payload["error"], "not_found")
 
+    # -- Direct Delivery into Received Items --------------------------------
+    def _received_item(self, item_id=NEW_ITEM_ID, parent=F_INBOX, **kw):
+        base = dict(id=item_id, parent_id=parent, name="Summer Skin Pack", asset_id="b1000000-0000-4000-8000-0000000000c1",
+                    asset_type="clothing", inventory_type="wearable", description="Direct Delivery · 订单 test",
+                    created_at=1766979999)
+        base.update(kw)
+        return Item(**base)
+
+    def test_receive_item_lands_in_inbox(self):
+        out = self.service.receive_item(self._received_item())
+        self.assertEqual(out["id"], NEW_ITEM_ID)
+        self.assertEqual(out["folder"], {"id": F_INBOX, "name": INBOX_NAME, "folderType": "inbox"})
+        self.assertEqual(out["name"], "Summer Skin Pack")
+        self.assertEqual(out["permissions"]["ownerRights"], ["copy", "modify", "transfer", "move"])
+        self.assertEqual(out["permissions"]["owner"], OWNER)
+        self.assertEqual((out["assetType"], out["inventoryType"]), ("clothing", "wearable"))
+        self.assertEqual(out["receivedAt"], 1766979999)
+        self.assertEqual(self.service.summary_text(), "16 个文件夹 · 25 件物品 · 5 件穿着中")
+        status, inbox = self.get("/folders/Received%20Items")
+        self.assertEqual((status, inbox["count"]), (200, 3))
+        self.assertIn(NEW_ITEM_ID, inbox["wornIds"] + [i["id"] for i in inbox["items"]])
+        status, body = self.get("/items", "q=Summer%20Skin%20Pack")
+        self.assertEqual([i["id"] for i in body["items"]], [NEW_ITEM_ID])
+        # persisted: a re-opened service sees the delivered item
+        again = InventoryService(self.tmp)
+        try:
+            self.assertEqual(again.summary_text(), "16 个文件夹 · 25 件物品 · 5 件穿着中")
+            self.assertEqual(again.item(NEW_ITEM_ID)["name"], "Summer Skin Pack")
+        finally:
+            again.close()
+
+    def test_receive_item_rejects_duplicates_and_bad_items(self):
+        self.service.receive_item(self._received_item())
+        with self.assertRaises(ApiError) as ctx:
+            self.service.receive_item(self._received_item())
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (409, "item_exists"))
+        with self.assertRaises(ApiError) as ctx:
+            self.service.receive_item(self._received_item(item_id="a0000000-0000-4000-8000-0000000000c2", parent=F_OBJECTS))
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (400, "invalid_item"))
+        with self.assertRaises(ApiError) as ctx:
+            self.service.receive_item(self._received_item(item_id="a0000000-0000-4000-8000-0000000000c3", name=""))
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (400, "invalid_item"))
+        self.assertEqual(self.service.stats()["items"], 25)
+
+    def test_ensure_inbox_migrates_old_database(self):
+        # simulate a 0.2.x database: no inbox folder, no received items
+        db = self.service.store._db
+        with db:
+            db.execute("DELETE FROM items WHERE parent_id = ?", (F_INBOX,))
+            db.execute("DELETE FROM categories WHERE id = ?", (F_INBOX,))
+        self.service.close()
+        migrated = InventoryService(self.tmp)
+        try:
+            self.assertEqual(migrated.summary_text(), "16 个文件夹 · 22 件物品 · 5 件穿着中")
+            self.assertEqual(migrated.ensure_inbox().id, F_INBOX)
+            # idempotent: calling again neither duplicates the folder nor changes counts
+            migrated.ensure_inbox()
+            self.assertEqual(migrated.stats()["folders"], 16)
+            out = migrated.receive_item(self._received_item(item_id="a0000000-0000-4000-8000-0000000000c4"))
+            self.assertEqual(out["folder"]["id"], F_INBOX)
+        finally:
+            migrated.close()
+
     def test_seed_folder_ids_are_stable(self):
         cats = self.service.store.load_categories()
         ids = {c.id for c in cats}
@@ -301,7 +372,8 @@ class ServiceTests(unittest.TestCase):
         self.assertIn(F_OUTFITS, ids)
         self.assertIn(F_CLOTHES, ids)
         self.assertIn(F_SCRIPTS, ids)
-        self.assertEqual(len(ids), 15)
+        self.assertIn(F_INBOX, ids)
+        self.assertEqual(len(ids), 16)
 
 
 if __name__ == "__main__":

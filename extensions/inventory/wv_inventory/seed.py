@@ -3,8 +3,10 @@
 The layout follows the viewer's default inventory hierarchy (LLFolderType):
 My Inventory -> Clothes / Body Parts / Objects / Landmarks / Notecards /
 Scripts / Animations / Gestures / Sounds / Textures / Mesh / Outfits(Current
-Outfit) / Trash. Items carry SL-shaped fields: asset id + type, inventory
-type, flags, five-mask permissions and sale info.
+Outfit) / Trash / Received Items (inbox, FT_INBOX=50). Items carry SL-shaped
+fields: asset id + type, inventory type, flags, five-mask permissions and sale
+info; the two inbox items are the Direct Delivery result of the seeded
+marketplace orders.
 """
 from __future__ import annotations
 
@@ -39,6 +41,15 @@ F_MESH = "f0000000-0000-4000-8000-00000000000b"
 F_OUTFITS = "f0000000-0000-4000-8000-00000000000c"
 F_CURRENT_OUTFIT = "f0000000-0000-4000-8000-00000000000d"
 F_TRASH = "f0000000-0000-4000-8000-00000000000e"
+# SL standard inbox folder (LLFolderType::FT_INBOX = 50): every avatar has
+# "Received Items"; Direct Delivery / marketplace purchases land here.
+F_INBOX = "f0000000-0000-4000-8000-00000000000f"
+INBOX_NAME = "Received Items"
+# two seed items in the inbox match the delivered marketplace seed orders (47/48)
+SEED_RECEIVED_ITEM_IDS = (
+    "a0000000-0000-4000-8000-000000000047",
+    "a0000000-0000-4000-8000-000000000048",
+)
 
 BASE_TIME = 1766900000
 
@@ -94,6 +105,7 @@ def default_categories() -> List[Category]:
         _cat(F_OUTFITS, ROOT_ID, "Outfits", "my_outfits", "保存的套装"),
         _cat(F_CURRENT_OUTFIT, F_OUTFITS, "Current Outfit", "current_outfit", "当前穿着的套装"),
         _cat(F_TRASH, ROOT_ID, "Trash", "trash", "回收站（30 天后清空）"),
+        _cat(F_INBOX, ROOT_ID, INBOX_NAME, "inbox", "Direct Delivery / 商城购买到货目录"),
     ]
 
 
@@ -136,6 +148,11 @@ def default_items() -> List[Item]:
         _item(21, F_TEXTURES, "水波法线贴图", "texture", "texture", "512×512 水面法线。", perm=resale_copy),
         # Mesh
         _item(22, F_MESH, "灯塔模型（LOD2）", "mesh", "mesh", "灯塔的 LOD2 网格，可复制出售。", sale=("copy", 240), perm=resale_copy),
+        # Received Items (inbox): landed by Direct Delivery for the seeded marketplace orders
+        _item(47, F_INBOX, "Matte Lipstick Set", "clothing", "wearable",
+              "Direct Delivery · 订单 0d000000-0000-4000-8000-000000000001", created=BASE_TIME + 1012),
+        _item(48, F_INBOX, "Avatar Shape Pack", "bodypart", "wearable",
+              "Direct Delivery · 订单 0d000000-0000-4000-8000-000000000002", created=BASE_TIME + 2010),
     ]
 
 

@@ -79,6 +79,8 @@ def default_deliveries(orders: List[Order]) -> List[Delivery]:
                      method="direct_delivery", folder=RECEIVED_ITEMS_FOLDER, mode=order.mode,
                      status="queued", created_at=order.paid_at + 5)
         d.mark_delivered(order.delivered_at, DELIVERED_ITEM_IDS[idx])
+        # the two seed deliveries are reflected in inventory's Received Items seed
+        d.mark_inventory_synced(True)
         out.append(d)
     # queued delivery for order 3 (paid, not yet delivered)
     out.append(Delivery(id=DELIVERY_IDS[2], order_id=orders[2].id, listing_id=orders[2].listing_id, recipient=BUYER,

@@ -18,7 +18,7 @@ from wv_marketplace.api import build_app  # noqa: E402
 from wv_marketplace.service import MarketplaceService, default_data_dir  # noqa: E402
 
 EXT_ID = "marketplace"
-VERSION = os.environ.get("WV_EXT_VERSION", "0.3.0")
+VERSION = os.environ.get("WV_EXT_VERSION", "0.4.0")
 
 
 def main():

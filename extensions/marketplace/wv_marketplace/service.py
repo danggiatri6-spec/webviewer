@@ -13,6 +13,7 @@ from .model import (
     DELIVERY_STATUSES, ORDER_STATUSES, QTY_MAX, RECEIVED_ITEMS_FOLDER, TRANSACTION_MODES, Delivery,
     InsufficientFunds, Listing, Order, SandboxWallet, ValidationError,
 )
+from .received_items import InventoryBridgeError, InventoryReceipts, default_inventory_dir
 from .seed import default_marketplace
 from .store import MarketplaceStore
 
@@ -26,10 +27,14 @@ def default_data_dir(ext_id: str = EXT_ID) -> str:
 
 
 class MarketplaceService:
-    def __init__(self, data_dir: Optional[str] = None, auto_seed: bool = True, clock=time.time):
+    def __init__(self, data_dir: Optional[str] = None, auto_seed: bool = True, clock=time.time,
+                 inventory_dir: Optional[str] = None, enable_inventory_bridge: bool = True):
         self.data_dir = data_dir or default_data_dir()
         self._clock = clock
         self._lock = threading.RLock()
+        self.inventory_dir = inventory_dir or default_inventory_dir(self.data_dir)
+        # Bridge to the sibling inventory extension: delivered items land in Received Items.
+        self.receipts = InventoryReceipts(self.inventory_dir) if enable_inventory_bridge else None
         self.store = MarketplaceStore(self.data_dir)
         if auto_seed and not self.store.is_seeded():
             listings, orders, deliveries, wallet = default_marketplace()
@@ -60,6 +65,8 @@ class MarketplaceService:
             "liveOrders": sum(1 for o in orders if o.mode == "live"),
             "deliveries": len(deliveries),
             "deliveredDeliveries": sum(1 for d in deliveries if d.status == "delivered"),
+            "inventorySynced": sum(1 for d in deliveries if d.status == "delivered" and d.inventory_synced),
+            "inventoryUnsynced": sum(1 for d in deliveries if d.status == "delivered" and not d.inventory_synced),
             "queuedDeliveries": sum(1 for d in deliveries if d.status == "queued"),
         }
 
@@ -277,6 +284,12 @@ class MarketplaceService:
             if order is None:
                 raise not_found("unknown_order", f"unknown order: {order_id}")
             if order.status == "delivered":
+                # already-fully-delivered orders are idempotent, but a delivery that
+                # missed the inventory write (bridge down) is retried here
+                unsynced = [d for d in self.store.load_deliveries()
+                            if d.order_id == order.id and d.status == "delivered" and not d.inventory_synced]
+                if unsynced:
+                    self._deliver_locked(order, unsynced, int(self._clock()))
                 return self.order(order_id)
             if order.status not in ("paid", "delivering"):
                 raise ApiError(409, "order_not_deliverable", f"order is {order.status}; only paid/delivering orders can be delivered")
@@ -324,15 +337,38 @@ class MarketplaceService:
         return self.order(order.id)
 
     def _deliver_locked(self, order: Order, deliveries: List[Delivery], now: int) -> None:
-        """Copy the purchase into the avatar's Received Items folder (stand-in for SL DD)."""
+        """Direct Delivery: mark the delivery delivered and copy it into inventory's Received Items."""
+        listings = {l.id: l for l in self.store.load_listings()}
         for d in deliveries:
-            if d.status == "delivered":
-                continue
-            item_id = str(uuid.uuid4())  # would be the new inventory item UUID in a live session
-            d.mark_delivered(now, item_id)
-            d.validate()
-            self.store.update_delivery(d)
+            if d.status != "delivered":
+                item_id = str(uuid.uuid4())  # the new inventory item UUID (same id in inventory)
+                d.mark_delivered(now, item_id)
+                d.validate()
+                self.store.update_delivery(d)
+            if not d.inventory_synced:
+                self._sync_inventory_locked(order, d, listings.get(d.listing_id))
         if order.status != "delivered":
             order.transition("delivered", now)
             order.validate()
             self.store.update_order(order)
+
+    def _sync_inventory_locked(self, order: Order, d: Delivery, listing: Optional[Listing]) -> None:
+        """Write the delivered item into inventory; failures are recorded, never raised."""
+        if self.receipts is None:
+            return
+        try:
+            self.receipts.receive(
+                item_id=d.inventory_item_id,
+                name=listing.title if listing else "Marketplace Item",
+                description=f"Direct Delivery · 订单 {order.id}",
+                category=listing.category if listing else "",
+                created_at=d.delivered_at or int(self._clock()),
+            )
+        except InventoryBridgeError as err:
+            d.mark_inventory_synced(False, str(err))
+        except Exception as err:  # noqa: BLE001 - inventory trouble must not roll back a paid delivery
+            d.mark_inventory_synced(False, f"{type(err).__name__}: {err}")
+        else:
+            d.mark_inventory_synced(True)
+        d.validate()
+        self.store.update_delivery(d)

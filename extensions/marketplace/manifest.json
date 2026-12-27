@@ -2,10 +2,17 @@
   "manifestVersion": 1,
   "id": "marketplace",
   "name": "市场商品目录",
-  "version": "0.3.0",
-  "description": "SL Marketplace：挂牌浏览、沙盒下单→扣款→Direct Delivery 投递到 Received Items 的写接口（仅 sandbox；live 保留未开放），订单与投递区分 sandbox / live。",
-  "slModules": ["llfloatermarketplace", "economy.browse", "direct_delivery"],
-  "permissions": ["marketplace.listings.read", "marketplace.orders.read"],
+  "version": "0.4.0",
+  "description": "SL Marketplace：挂牌浏览、沙盒下单→扣款→Direct Delivery 投递到 Received Items（并写回 inventory 收件箱，inventorySynced 可重试）。仅 sandbox，live 保留；订单与投递区分 sandbox / live。",
+  "slModules": [
+    "llfloatermarketplace",
+    "economy.browse",
+    "direct_delivery"
+  ],
+  "permissions": [
+    "marketplace.listings.read",
+    "marketplace.orders.read"
+  ],
   "entry": "main.py",
   "autostart": false
 }

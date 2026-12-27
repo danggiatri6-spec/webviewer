@@ -21,11 +21,20 @@ try:  # imported through the SDK path injected by webviewer-host
 except ImportError:  # pragma: no cover - unit tests add _sdk to sys.path first
     raise
 
-from .model import WEARABLE_SLOTS, Category, Item, mask_to_names
-from .seed import default_library
+from .model import WEARABLE_SLOTS, Category, Item, Permissions, ValidationError, mask_to_names
+from .seed import F_INBOX, INBOX_NAME, OWNER, default_library
 from .store import InventoryStore
 
 EXT_ID = "inventory"
+INBOX_FOLDER_ID = F_INBOX
+
+
+def _clip_utf8(text: str, limit: int) -> str:
+    """Truncate to at most `limit` UTF-8 bytes without splitting a code point."""
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    return raw[:limit].decode("utf-8", errors="ignore")
 
 
 def default_data_dir(ext_id: str = EXT_ID) -> str:
@@ -42,6 +51,9 @@ class InventoryService:
         if auto_seed and not self.store.is_seeded():
             categories, items, worn = default_library()
             self.store.seed(categories, items, worn, int(self._clock()))
+        if auto_seed:
+            # Databases seeded by an older version have no inbox yet; add it once.
+            self.ensure_inbox()
 
     def close(self) -> None:
         with self._lock:
@@ -275,3 +287,47 @@ class InventoryService:
             })
         entries.sort(key=lambda e: (e["slotIndex"], e["slot"]))
         return {"total": len(entries), "items": entries}
+
+    # ---- inbox / Direct Delivery (received items) ------------------------
+    def ensure_inbox(self) -> Category:
+        """Return the avatar's Received Items folder (FT_INBOX), creating it if missing."""
+        with self._lock:
+            cats = self._categories()
+            for c in cats:
+                if c.folder_type == "inbox":
+                    return c
+            root = self._root(cats)
+            inbox = Category(
+                id=INBOX_FOLDER_ID, parent_id=root.id, name=INBOX_NAME, folder_type="inbox",
+                preferred_type="", description="Direct Delivery / 商城购买到货目录", version=1,
+                permissions=Permissions(creator=OWNER, owner=OWNER), created_at=int(self._clock()),
+            )
+            inbox.validate()
+            self.store.insert_category(inbox)
+            return inbox
+
+    def receive_item(self, item: Item) -> dict:
+        """Put an item delivered by Direct Delivery into Received Items.
+
+        `item.parent_id` must be the inbox folder id (see `ensure_inbox()`);
+        `item.id` is the id recorded by the deliverer (e.g. marketplace
+        `inventoryItemId`). Raises ApiError 409 item_exists on duplicate ids,
+        400 invalid_item when the SL model validation fails.
+        """
+        if item.permissions is None:
+            # Direct Delivery hands the buyer full owner rights by default
+            item.permissions = Permissions(creator=OWNER, owner=OWNER)
+        try:
+            item.validate()
+        except ValidationError as err:
+            raise ApiError(400, "invalid_item", str(err))
+        with self._lock:
+            inbox = self.ensure_inbox()
+            if item.parent_id != inbox.id:
+                raise ApiError(400, "invalid_item", f"received items must have parentId {inbox.id} (Received Items)")
+            if any(i.id == item.id for i in self._items()):
+                raise ApiError(409, "item_exists", f"item already in inventory: {item.id}")
+            self.store.insert_item(item)
+        out = self.item(item.id)
+        out["receivedAt"] = item.created_at
+        return out

@@ -211,8 +211,10 @@ class MarketplaceModelTests(unittest.TestCase):
 class MarketplaceServiceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="wv-marketplace-test-")
-        self.service = MarketplaceService(self.tmp)
-        self.app = build_app(self.service, "0.2.0")
+        # inventory data dir is isolated inside the same temp dir (never /tmp/inventory)
+        self.inv_dir = os.path.join(self.tmp, "inventory")
+        self.service = MarketplaceService(self.tmp, inventory_dir=self.inv_dir)
+        self.app = build_app(self.service, "0.4.0")
 
     def tearDown(self):
         self.service.close()
@@ -227,7 +229,7 @@ class MarketplaceServiceTests(unittest.TestCase):
         db_path = os.path.join(self.tmp, "marketplace.sqlite3")
         self.assertTrue(os.path.isfile(db_path))
         self.assertEqual(self.service.summary_text(), EXPECTED_SUMMARY)
-        again = MarketplaceService(self.tmp)
+        again = MarketplaceService(self.tmp, inventory_dir=self.inv_dir)
         try:
             s = again.stats()
             self.assertEqual((s["listings"], s["orders"], s["deliveries"]), (5, 3, 3))
@@ -589,7 +591,7 @@ class MarketplaceServiceTests(unittest.TestCase):
     def test_writes_persist_across_reopen(self):
         status, order = self.post("/orders", {"listingId": LISTING_IDS[3]})
         self.assertEqual(status, 201)
-        again = MarketplaceService(self.tmp)
+        again = MarketplaceService(self.tmp, inventory_dir=self.inv_dir)
         try:
             self.assertEqual(again.wallet()["balance"], 4820)
             reloaded = again.order(order["id"])
@@ -598,6 +600,125 @@ class MarketplaceServiceTests(unittest.TestCase):
             self.assertEqual(again.stats()["orders"], 4)
         finally:
             again.close()
+
+    # -- inventory write-back (Direct Delivery -> Received Items) -----------
+    def _inventory(self):
+        inv_module = os.path.join(os.path.dirname(MODULE_DIR), "inventory")
+        if inv_module not in sys.path:
+            sys.path.insert(0, inv_module)
+        from wv_inventory.service import InventoryService
+        return InventoryService(self.inv_dir)
+
+    def test_seed_deliveries_sync_flags(self):
+        first = self.get(f"/orders/{ORDER_IDS[0]}")[1]
+        d = first["deliveries"][0]
+        self.assertEqual((d["status"], d["inventorySynced"], d["inventoryError"]), ("delivered", True, ""))
+        third = self.get(f"/orders/{ORDER_IDS[2]}")[1]
+        self.assertEqual((third["status"], third["deliveries"][0]["status"], third["deliveries"][0]["inventorySynced"]),
+                         ("paid", "queued", False))
+        self.assertEqual(self.get("/summary")[1]["inventorySynced"], 2)
+
+    def test_delivery_lands_in_inventory_received_items(self):
+        status, order = self.post("/orders", {"listingId": LISTING_IDS[3]})
+        self.assertEqual(status, 201)
+        d = order["deliveries"][0]
+        self.assertTrue(d["inventorySynced"])
+        self.assertEqual(d["inventoryError"], "")
+        inv = self._inventory()
+        try:
+            self.assertEqual(inv.summary_text(), "16 个文件夹 · 25 件物品 · 5 件穿着中")
+            item = inv.item(d["inventoryItemId"])
+            self.assertEqual((item["name"], item["assetType"], item["inventoryType"]),
+                             ("Matte Lipstick Set", "clothing", "wearable"))
+            self.assertEqual(item["folder"]["id"], "f0000000-0000-4000-8000-00000000000f")
+            self.assertEqual((item["folder"]["name"], item["folder"]["folderType"]), ("Received Items", "inbox"))
+            self.assertIn(order["id"], item["description"])
+            self.assertEqual(item["permissions"]["ownerRights"], ["copy", "modify", "transfer", "move"])
+            self.assertEqual(len(inv.folder("Received Items")["items"]), 3)
+            self.assertEqual(len(inv.folder("Received Items")["children"]), 0)
+        finally:
+            inv.close()
+        summary = self.get("/summary")[1]
+        self.assertEqual((summary["inventorySynced"], summary["inventoryUnsynced"]), (3, 0))
+        again = MarketplaceService(self.tmp, inventory_dir=self.inv_dir)
+        try:
+            self.assertTrue(again.order(order["id"])["deliveries"][0]["inventorySynced"])
+        finally:
+            again.close()
+
+    def test_seed_order_delivery_writes_into_inbox(self):
+        status, order = self.post(f"/orders/{ORDER_IDS[2]}/deliver")
+        self.assertEqual(status, 200)
+        d = order["deliveries"][0]
+        self.assertEqual((order["status"], d["status"], d["inventorySynced"]), ("delivered", "delivered", True))
+        inv = self._inventory()
+        try:
+            item = inv.item(d["inventoryItemId"])
+            self.assertEqual((item["name"], item["assetType"], item["inventoryType"]),
+                             ("Island Hammock", "object", "object"))
+            self.assertEqual(item["folder"]["name"], "Received Items")
+            self.assertEqual(inv.summary_text(), "16 个文件夹 · 25 件物品 · 5 件穿着中")
+        finally:
+            inv.close()
+
+    def test_inventory_bridge_failure_keeps_delivery_and_retries(self):
+        blocked = os.path.join(self.tmp, "blocked-inventory")
+        with open(blocked, "w", encoding="utf-8") as fh:
+            fh.write("not a directory")
+        self.service.close()
+        self.service = MarketplaceService(self.tmp, inventory_dir=blocked)
+        self.app = build_app(self.service, "0.4.0")
+        status, order = self.post("/orders", {"listingId": LISTING_IDS[3]})
+        self.assertEqual(status, 201)
+        d = order["deliveries"][0]
+        self.assertEqual((order["status"], d["status"], d["inventorySynced"]), ("delivered", "delivered", False))
+        self.assertIn("cannot open inventory store", d["inventoryError"])
+        self.assertEqual(self.get("/summary")[1]["inventoryUnsynced"], 1)
+        # inventory comes back: repeating the idempotent deliver retries only the write-back
+        self.service.close()
+        self.service = MarketplaceService(self.tmp, inventory_dir=self.inv_dir)
+        self.app = build_app(self.service, "0.4.0")
+        again = self.post(f"/orders/{order['id']}/deliver")[1]
+        self.assertEqual((again["status"], again["deliveries"][0]["inventorySynced"],
+                          again["deliveries"][0]["inventoryError"]), ("delivered", True, ""))
+        self.assertEqual(again["deliveries"][0]["inventoryItemId"], d["inventoryItemId"])
+        self.assertEqual(self.get("/summary")[1]["inventoryUnsynced"], 0)
+        self.post(f"/orders/{order['id']}/deliver")  # third call is a pure no-op
+        inv = self._inventory()
+        try:
+            self.assertEqual(inv.stats()["items"], 25)  # exactly one copy landed
+            self.assertEqual(inv.item(d["inventoryItemId"])["name"], "Matte Lipstick Set")
+        finally:
+            inv.close()
+
+    def test_bridge_disabled_and_old_schema_migration(self):
+        self.service.close()
+        svc = MarketplaceService(self.tmp, inventory_dir=self.inv_dir, enable_inventory_bridge=False)
+        try:
+            order = svc.place_order({"listingId": LISTING_IDS[3]})
+            self.assertEqual(order["status"], "delivered")
+            self.assertFalse(order["deliveries"][0]["inventorySynced"])
+            self.assertEqual(order["deliveries"][0]["inventoryError"], "")
+        finally:
+            svc.close()
+        self.assertFalse(os.path.exists(self.inv_dir))  # bridge disabled never touches inventory
+        # simulate a 0.3.x database lacking the inventory-sync columns
+        db = sqlite3.connect(os.path.join(self.tmp, "marketplace.sqlite3"))
+        db.execute("ALTER TABLE deliveries DROP COLUMN inventory_synced")
+        db.execute("ALTER TABLE deliveries DROP COLUMN inventory_error")
+        db.commit()
+        db.close()
+        migrated = MarketplaceService(self.tmp, inventory_dir=self.inv_dir)
+        try:
+            deliveries = migrated.store.load_deliveries()
+            self.assertEqual(len(deliveries), 4)
+            self.assertTrue(all(not dd.inventory_synced for dd in deliveries))
+            self.assertEqual((migrated.stats()["orders"], migrated.stats()["deliveredOrders"]), (4, 3))
+            migrated.deliver_order(deliveries[-1].order_id)  # old delivered row without sync gets written back
+            row = next(dd for dd in migrated.store.load_deliveries() if dd.id == deliveries[-1].id)
+            self.assertTrue(row.inventory_synced)
+        finally:
+            migrated.close()
 
 
 if __name__ == "__main__":

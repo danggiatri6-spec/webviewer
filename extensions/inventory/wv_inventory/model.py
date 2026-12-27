@@ -99,7 +99,7 @@ FOLDER_TYPES: Dict[str, tuple] = {
     "outfit": (47, "套装", ""),
     "my_outfits": (48, "我的套装", ""),
     "mesh": (49, "网格", "mesh"),
-    "inbox": (50, "收件箱", ""),
+    "inbox": (50, "收到物品（Received Items）", ""),
     "outbox": (51, "发件箱", ""),
     "basic_root": (52, "基础根目录", ""),
     "marketplace_listings": (53, "市场挂牌", "object"),

@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS deliveries (
     status            TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'delivered', 'failed')),
     attempts          INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     inventory_item_id TEXT NOT NULL DEFAULT '',
+    inventory_synced  INTEGER NOT NULL DEFAULT 0 CHECK (inventory_synced IN (0, 1)),
+    inventory_error   TEXT NOT NULL DEFAULT '',
     error             TEXT NOT NULL DEFAULT '',
     created_at        INTEGER NOT NULL DEFAULT 0,
     delivered_at      INTEGER NOT NULL DEFAULT 0
@@ -88,8 +90,18 @@ class MarketplaceStore:
         self._db = open_sqlite(self.path)
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(_SCHEMA)
+        self._migrate()
         self._db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
         self._db.commit()
+
+    def _migrate(self) -> None:
+        """Add the inventory-sync columns to databases created by 0.3.x."""
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(deliveries)").fetchall()}
+        with self._db:
+            if "inventory_synced" not in cols:
+                self._db.execute("ALTER TABLE deliveries ADD COLUMN inventory_synced INTEGER NOT NULL DEFAULT 0")
+            if "inventory_error" not in cols:
+                self._db.execute("ALTER TABLE deliveries ADD COLUMN inventory_error TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         try:
@@ -131,10 +143,12 @@ class MarketplaceStore:
             )
             self._db.executemany(
                 "INSERT INTO deliveries(id, order_id, listing_id, recipient, method, folder, mode, status, attempts,"
-                " inventory_item_id, error, created_at, delivered_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " inventory_item_id, inventory_synced, inventory_error, error, created_at, delivered_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 [
                     (d.id, d.order_id, d.listing_id, d.recipient, d.method, d.folder, d.mode, d.status,
-                     d.attempts, d.inventory_item_id, d.error, d.created_at, d.delivered_at)
+                     d.attempts, d.inventory_item_id, 1 if d.inventory_synced else 0, d.inventory_error,
+                     d.error, d.created_at, d.delivered_at)
                     for d in deliveries
                 ],
             )
@@ -177,8 +191,9 @@ class MarketplaceStore:
             Delivery(
                 id=r["id"], order_id=r["order_id"], listing_id=r["listing_id"], recipient=r["recipient"],
                 method=r["method"], folder=r["folder"], mode=r["mode"], status=r["status"],
-                attempts=r["attempts"], inventory_item_id=r["inventory_item_id"], error=r["error"],
-                created_at=r["created_at"], delivered_at=r["delivered_at"],
+                attempts=r["attempts"], inventory_item_id=r["inventory_item_id"],
+                inventory_synced=bool(r["inventory_synced"]), inventory_error=r["inventory_error"],
+                error=r["error"], created_at=r["created_at"], delivered_at=r["delivered_at"],
             )
             for r in rows
         ]
@@ -206,16 +221,20 @@ class MarketplaceStore:
         with self._db:
             self._db.execute(
                 "INSERT INTO deliveries(id, order_id, listing_id, recipient, method, folder, mode, status, attempts,"
-                " inventory_item_id, error, created_at, delivered_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " inventory_item_id, inventory_synced, inventory_error, error, created_at, delivered_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (d.id, d.order_id, d.listing_id, d.recipient, d.method, d.folder, d.mode, d.status,
-                 d.attempts, d.inventory_item_id, d.error, d.created_at, d.delivered_at),
+                 d.attempts, d.inventory_item_id, 1 if d.inventory_synced else 0, d.inventory_error,
+                 d.error, d.created_at, d.delivered_at),
             )
 
     def update_delivery(self, d: Delivery) -> None:
         with self._db:
             cur = self._db.execute(
-                "UPDATE deliveries SET status=?, attempts=?, inventory_item_id=?, error=?, delivered_at=? WHERE id=?",
-                (d.status, d.attempts, d.inventory_item_id, d.error, d.delivered_at, d.id),
+                "UPDATE deliveries SET status=?, attempts=?, inventory_item_id=?, inventory_synced=?,"
+                " inventory_error=?, error=?, delivered_at=? WHERE id=?",
+                (d.status, d.attempts, d.inventory_item_id, 1 if d.inventory_synced else 0,
+                 d.inventory_error, d.error, d.delivered_at, d.id),
             )
             if cur.rowcount != 1:
                 raise KeyError(f"delivery not found: {d.id}")

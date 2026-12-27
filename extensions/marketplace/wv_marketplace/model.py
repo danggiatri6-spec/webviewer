@@ -243,6 +243,8 @@ class Delivery:
     status: str = "queued"
     attempts: int = 0
     inventory_item_id: str = ""
+    inventory_synced: bool = False
+    inventory_error: str = ""
     error: str = ""
     created_at: int = 0
     delivered_at: int = 0
@@ -257,6 +259,9 @@ class Delivery:
         _text(self.recipient, "delivery.recipient", 63, allow_empty=False)
         _text(self.folder, "delivery.folder", 63, allow_empty=False)
         _text(self.error, "delivery.error", 254, allow_empty=True)
+        _text(self.inventory_error, "delivery.inventoryError", 254, allow_empty=True)
+        if not isinstance(self.inventory_synced, bool):
+            raise ValidationError("delivery.inventory_synced must be a bool")
         if self.method not in DELIVERY_METHODS:
             raise ValidationError(f"delivery.method must be one of {DELIVERY_METHODS}")
         if self.status not in DELIVERY_STATUSES:
@@ -280,9 +285,18 @@ class Delivery:
             raise ValidationError("inventory_item_id must be a UUID")
         self.status = "delivered"
         self.inventory_item_id = inventory_item_id
+        self.inventory_synced = False
+        self.inventory_error = ""
         self.error = ""
         self.delivered_at = int(now)
         self.attempts += 1
+
+    def mark_inventory_synced(self, ok: bool, error: str = "") -> None:
+        """Record whether the delivered item reached the inventory Received Items folder."""
+        if self.status != "delivered":
+            raise ValidationError("only delivered items can be synced to inventory")
+        self.inventory_synced = bool(ok)
+        self.inventory_error = "" if ok else (error or "inventory sync failed")[:254]
 
     def mark_failed(self, now: int, error: str) -> None:
         if self.status == "delivered":
@@ -306,6 +320,8 @@ class Delivery:
             "status": self.status,
             "attempts": self.attempts,
             "inventoryItemId": self.inventory_item_id,
+            "inventorySynced": self.inventory_synced,
+            "inventoryError": self.inventory_error,
             "error": self.error,
             "createdAt": self.created_at,
             "deliveredAt": self.delivered_at,

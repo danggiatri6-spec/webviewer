@@ -18,7 +18,7 @@ from wv_inventory.api import build_app  # noqa: E402
 from wv_inventory.service import InventoryService, default_data_dir  # noqa: E402
 
 EXT_ID = "inventory"
-VERSION = os.environ.get("WV_EXT_VERSION", "0.2.0")
+VERSION = os.environ.get("WV_EXT_VERSION", "0.3.0")
 
 
 def main():

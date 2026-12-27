@@ -157,6 +157,25 @@ class InventoryStore:
         rows = self._db.execute("SELECT item_id, slot FROM worn ORDER BY slot").fetchall()
         return {r["item_id"]: r["slot"] for r in rows}
 
+    # ---- mutations (used by receive_item: Direct Delivery into Received Items) ----
+    def insert_category(self, c: Category) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT INTO categories(id, parent_id, name, folder_type, preferred_type, description, version, permissions, created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (c.id, c.parent_id, c.name, c.folder_type, c.preferred_type, c.description,
+                 c.version, self._encode_perms(c.permissions), c.created_at),
+            )
+
+    def insert_item(self, i: Item) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT INTO items(id, parent_id, name, asset_id, asset_type, inventory_type, description, flags,"
+                " sale_type, sale_price, permissions, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (i.id, i.parent_id, i.name, i.asset_id, i.asset_type, i.inventory_type, i.description,
+                 i.flags, i.sale_type, i.sale_price, self._encode_perms(i.permissions), i.created_at),
+            )
+
     # ---- codecs ----------------------------------------------------------
     @staticmethod
     def _encode_perms(perms: Optional[Permissions]) -> Optional[str]:

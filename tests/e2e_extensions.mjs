@@ -156,13 +156,18 @@ try {
 
   let h = await getJson(host.base, '/ext/inventory/health');
   check('GET /ext/inventory/health via host proxy -> 200 with summary',
-    h.status === 200 && h.body.ok === true && h.body.id === 'inventory' && h.body.summary === '15 个文件夹 · 22 件物品 · 5 件穿着中', JSON.stringify(h.body));
+    h.status === 200 && h.body.ok === true && h.body.id === 'inventory' && h.body.summary === '16 个文件夹 · 24 件物品 · 5 件穿着中', JSON.stringify(h.body));
   h = await getJson(host.base, '/ext/inventory/items?folder=Objects');
   check('proxy forwards query: /ext/inventory/items?folder=Objects -> 3 items', h.status === 200 && h.body.total === 3, JSON.stringify(h.body.total));
   h = await getJson(host.base, '/ext/inventory/worn');
   check('inventory /worn -> 5 worn slots', h.status === 200 && h.body.total === 5 && h.body.items[0].slot === 'skin', JSON.stringify(h.body.total));
   h = await getJson(host.base, '/ext/inventory/folders/Objects');
   check('inventory /folders/Objects -> folder detail with items', h.status === 200 && h.body.name === 'Objects' && h.body.items.length === 3, JSON.stringify(h.body.name));
+  h = await getJson(host.base, '/ext/inventory/folders/Received%20Items');
+  check('inventory received-items inbox (folderType inbox, code 50) holds the 2 seed Direct Delivery items',
+    h.status === 200 && h.body.folderType === 'inbox' && h.body.folderTypeCode === 50 && h.body.count === 2 &&
+    JSON.stringify(h.body.items.map((i) => i.name).sort()) === JSON.stringify(['Avatar Shape Pack', 'Matte Lipstick Set']),
+    JSON.stringify({ type: h.body.folderType, count: h.body.count }));
   // Security: sidecar is token-protected; the secret never leaves the host.
   const direct = await fetch(`http://127.0.0.1:${inv.port}/health`);
   check('sidecar rejects direct requests without the injected token (401)', direct.status === 401, `HTTP ${direct.status}`);
@@ -190,7 +195,7 @@ try {
     `${inv.pid} -> ${j.extension.pid}`);
   const invPid2 = j.extension.pid;
   h = await getJson(host.base, '/ext/inventory/summary');
-  check('respawned inventory answers via proxy', h.status === 200 && h.body.items === 22 && h.body.worn === 5 && /22 件物品/.test(h.body.text || ''), JSON.stringify({ items: h.body.items, worn: h.body.worn }));
+  check('respawned inventory answers via proxy', h.status === 200 && h.body.items === 24 && h.body.worn === 5 && /24 件物品/.test(h.body.text || ''), JSON.stringify({ items: h.body.items, worn: h.body.worn }));
   r = await post(host.base, '/api/extensions/inventory/enable');
   j = await r.json();
   check('enable on already running extension is idempotent (same pid)', j.ok === true && j.extension.pid === invPid2);
@@ -232,6 +237,7 @@ try {
   check('second host (token mode) listening', host2.started);
   let mediaPid = 0;
   let marketplacePid = 0;
+  let invTokenPid = 0;
   try {
     let g = await getJson(host2.base, '/api/extensions');
     check('token mode: GET /api/extensions without token -> 401', g.status === 401);
@@ -288,6 +294,9 @@ try {
       placedDelivery.status === 'delivered' && placedDelivery.folder === 'Received Items' && placedDelivery.attempts === 1 &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(placedDelivery.inventoryItemId || ''),
       JSON.stringify({ folder: placedDelivery.folder, item: placedDelivery.inventoryItemId }));
+    check('delivery reports inventory write-back synced (inventorySynced=true, no error)',
+      placedDelivery.inventorySynced === true && placedDelivery.inventoryError === '',
+      JSON.stringify({ synced: placedDelivery.inventorySynced, error: placedDelivery.inventoryError }));
     g = await getJson(host2.base, '/ext/marketplace/wallet', { 'X-WebViewer-Token': SECRET });
     check('sandbox wallet debited exactly once: 5000 -> 4820', g.status === 200 && g.body.balance === 4820, JSON.stringify(g.body.balance));
     g = await getJson(host2.base, '/ext/marketplace/summary', { 'X-WebViewer-Token': SECRET });
@@ -303,6 +312,35 @@ try {
     check('POST /orders/<seed paid order>/deliver -> delivered (retry path)',
       wr.status === 200 && wr.body.status === 'delivered' && wr.body.deliveries[0].status === 'delivered' && wr.body.deliveries[0].attempts === 1,
       JSON.stringify(wr.body && wr.body.status));
+    const seedDelivery = (wr.body && wr.body.deliveries && wr.body.deliveries[0]) || {};
+    check('retry delivery wrote its item into inventory too (inventorySynced=true)', seedDelivery.inventorySynced === true, JSON.stringify(seedDelivery.inventoryError));
+
+    // Cross-module proof: the inventory sidecar (never enabled before in this host)
+    // opens the same SQLite library the marketplace bridge wrote into.
+    r = await post(host2.base, '/api/extensions/inventory/enable', { 'X-WebViewer-Token': SECRET });
+    j = await r.json();
+    invTokenPid = (j.extension && j.extension.pid) || 0;
+    check('token mode: enable inventory -> running', r.status === 200 && j.extension.state === 'running' && invTokenPid > 0, JSON.stringify(j.extension && j.extension.state));
+    const invAuth = { 'X-WebViewer-Token': SECRET };
+    g = await getJson(host2.base, '/ext/inventory/summary', invAuth);
+    check('inventory sees the 2 delivered items: 16 folders, 26 items, 5 worn',
+      g.status === 200 && g.body.folders === 16 && g.body.items === 26 && g.body.worn === 5 && g.body.text === '16 个文件夹 · 26 件物品 · 5 件穿着中',
+      JSON.stringify({ folders: g.body.folders, items: g.body.items, text: g.body.text }));
+    g = await getJson(host2.base, `/ext/inventory/items/${placedDelivery.inventoryItemId}`, invAuth);
+    check('inventory item detail matches delivered item id (Matte Lipstick Set in Received Items)',
+      g.status === 200 && g.body.id === placedDelivery.inventoryItemId && g.body.name === 'Matte Lipstick Set' &&
+      g.body.assetType === 'clothing' && g.body.inventoryType === 'wearable' &&
+      g.body.folder && g.body.folder.name === 'Received Items' && g.body.folder.folderType === 'inbox',
+      JSON.stringify({ name: g.body && g.body.name, folder: g.body && g.body.folder }));
+    g = await getJson(host2.base, `/ext/inventory/items/${seedDelivery.inventoryItemId}`, invAuth);
+    check('inventory item from the retried seed order (Island Hammock, object) is readable via /ext proxy',
+      g.status === 200 && g.body.name === 'Island Hammock' && g.body.assetType === 'object' && g.body.folder.folderType === 'inbox',
+      JSON.stringify({ name: g.body && g.body.name, type: g.body && g.body.assetType }));
+    g = await getJson(host2.base, '/ext/inventory/folders/Received%20Items', invAuth);
+    check('Received Items now holds 4 items (2 seed + 2 deliveries)', g.status === 200 && g.body.count === 4, JSON.stringify(g.body && g.body.count));
+    g = await getJson(host2.base, '/ext/marketplace/summary', invAuth);
+    check('marketplace summary after writes: inventorySynced=4, inventoryUnsynced=0',
+      g.status === 200 && g.body.inventorySynced === 4 && g.body.inventoryUnsynced === 0, JSON.stringify({ synced: g.body.inventorySynced, unsynced: g.body.inventoryUnsynced }));
     wr = await postJson('/ext/marketplace/orders/0d000000-0000-4000-8000-000000000001/cancel');
     check('POST cancel on delivered order -> 409 order_not_cancellable', wr.status === 409 && wr.body.error === 'order_not_cancellable', JSON.stringify(wr.body && wr.body.error));
     // Player-mode read-only gate stays intact outside extension namespaces
@@ -315,6 +353,7 @@ try {
   }
   check('token-mode host shutdown killed media sidecar', await waitDead(mediaPid));
   check('token-mode host shutdown killed marketplace sidecar', await waitDead(marketplacePid));
+  check('token-mode host shutdown killed inventory sidecar', await waitDead(invTokenPid));
 } catch (err) {
   console.error('unexpected error:', err);
   failures.push('exception');
