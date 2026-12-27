@@ -1,0 +1,914 @@
+#include "webviewer/host.h"
+
+#include "webviewer/json.h"
+#include "webviewer/ws.h"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fcntl.h>
+#include <fstream>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <thread>
+#include <unistd.h>
+
+namespace wv {
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+constexpr size_t kMaxHeaderBytes = 32 * 1024;
+constexpr size_t kMaxBodyBytes = 1024 * 1024;
+constexpr size_t kMaxStaticFileBytes = 64ull * 1024 * 1024;
+constexpr const char* kProtocol = "webviewer-player/1";
+
+std::string toLower(std::string s)
+{
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
+
+std::string trim(const std::string& s)
+{
+    size_t b = 0, e = s.size();
+    while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
+    return s.substr(b, e - b);
+}
+
+bool startsWith(const std::string& s, const char* prefix)
+{
+    const size_t n = std::strlen(prefix);
+    return s.size() >= n && s.compare(0, n, prefix) == 0;
+}
+
+int hexVal(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+std::string urlDecode(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size()) {
+            const int hi = hexVal(s[i + 1]);
+            const int lo = hexVal(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        if (s[i] == '+') {
+            out.push_back(' ');
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
+const char* statusText(int status)
+{
+    switch (status) {
+    case 101: return "Switching Protocols";
+    case 200: return "OK";
+    case 204: return "No Content";
+    case 400: return "Bad Request";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 413: return "Payload Too Large";
+    case 426: return "Upgrade Required";
+    case 500: return "Internal Server Error";
+    default: return "Error";
+    }
+}
+
+std::string contentTypeForPath(const std::string& path)
+{
+    const size_t dot = path.find_last_of('.');
+    const std::string ext = dot == std::string::npos ? std::string() : toLower(path.substr(dot));
+    if (ext == ".html" || ext == ".htm") return "text/html; charset=utf-8";
+    if (ext == ".js" || ext == ".mjs") return "text/javascript; charset=utf-8";
+    if (ext == ".css") return "text/css; charset=utf-8";
+    if (ext == ".json") return "application/json; charset=utf-8";
+    if (ext == ".png") return "image/png";
+    if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+    if (ext == ".webp") return "image/webp";
+    if (ext == ".svg") return "image/svg+xml";
+    if (ext == ".ico") return "image/x-icon";
+    if (ext == ".glb") return "model/gltf-binary";
+    if (ext == ".gltf") return "model/gltf+json";
+    if (ext == ".wasm") return "application/wasm";
+    if (ext == ".txt" || ext == ".md") return "text/plain; charset=utf-8";
+    return "application/octet-stream";
+}
+
+bool setNonBlocking(int fd)
+{
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return false;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+void setTimeouts(int fd, int recv_ms, int send_ms)
+{
+    timeval r{recv_ms / 1000, (recv_ms % 1000) * 1000};
+    timeval s{send_ms / 1000, (send_ms % 1000) * 1000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &r, sizeof(r));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &s, sizeof(s));
+}
+
+} // namespace
+
+Host::~Host()
+{
+    stop();
+}
+
+void Host::stop()
+{
+    stop_.store(true);
+    for (auto& c : clients_) {
+        if (c.fd >= 0) {
+            close(c.fd);
+            c.fd = -1;
+        }
+    }
+    clients_.clear();
+    if (listen_fd_ >= 0) {
+        close(listen_fd_);
+        listen_fd_ = -1;
+    }
+}
+
+bool Host::start(const HostOptions& options, std::string& out_error)
+{
+    options_ = options;
+    if (options_.pack_path.empty()) {
+        out_error = "--pack <file.inrealm> is required";
+        return false;
+    }
+    if (options_.web_root.empty()) {
+        out_error = "--web-root is required";
+        return false;
+    }
+    bool replaced = false;
+    if (!scene_.loadPack(options_.pack_path, options_.library_root, out_error, &replaced)) {
+        out_error = "failed to load scene pack: " + out_error;
+        return false;
+    }
+
+    std::error_code ec;
+    web_root_canonical_ = fs::weakly_canonical(options_.web_root, ec).string();
+    if (ec || !fs::is_directory(web_root_canonical_)) {
+        out_error = "web root is not a directory: " + options_.web_root;
+        return false;
+    }
+
+    const float sx = options_.has_spawn ? options_.spawn_x : std::numeric_limits<float>::quiet_NaN();
+    const float sy = options_.has_spawn ? options_.spawn_y : std::numeric_limits<float>::quiet_NaN();
+    if (!world_.init(scene_, sx, sy, options_.spawn_yaw, out_error)) {
+        out_error = "failed to initialise player world: " + out_error;
+        return false;
+    }
+
+    listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_fd_ < 0) {
+        out_error = std::string("socket() failed: ") + std::strerror(errno);
+        return false;
+    }
+    int one = 1;
+    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(options_.port < 0 ? 0 : options_.port));
+    if (inet_pton(AF_INET, options_.bind_address.c_str(), &addr.sin_addr) != 1) {
+        out_error = "invalid --bind address: " + options_.bind_address;
+        close(listen_fd_);
+        listen_fd_ = -1;
+        return false;
+    }
+    if (bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        out_error = std::string("bind() failed: ") + std::strerror(errno);
+        close(listen_fd_);
+        listen_fd_ = -1;
+        return false;
+    }
+    if (listen(listen_fd_, 16) != 0) {
+        out_error = std::string("listen() failed: ") + std::strerror(errno);
+        close(listen_fd_);
+        listen_fd_ = -1;
+        return false;
+    }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&addr), &alen) != 0) {
+        out_error = "getsockname() failed";
+        close(listen_fd_);
+        listen_fd_ = -1;
+        return false;
+    }
+    bound_port_ = ntohs(addr.sin_port);
+    setNonBlocking(listen_fd_);
+    stop_.store(false);
+    running_ = true;
+    return true;
+}
+
+int Host::run()
+{
+    using namespace std::chrono_literals;
+    const auto tick_dt = std::chrono::microseconds(1000000 / 30);
+    auto next_tick = Clock::now();
+    auto last_tick = Clock::now();
+
+    while (!stop_.load()) {
+        std::vector<pollfd> fds;
+        fds.reserve(clients_.size() + 1);
+        fds.push_back(pollfd{listen_fd_, POLLIN, 0});
+        for (const auto& c : clients_) fds.push_back(pollfd{c.fd, POLLIN, 0});
+        const size_t old_count = clients_.size();
+
+        auto now = Clock::now();
+        auto wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(next_tick - now).count();
+        int timeout = static_cast<int>(wait_ms);
+        if (timeout < 1) timeout = 1;
+        if (timeout > 50) timeout = 50;
+
+        const int pr = poll(fds.data(), fds.size(), timeout);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+
+        if (fds[0].revents & POLLIN) {
+            for (;;) {
+                const int cfd = accept(listen_fd_, nullptr, nullptr);
+                if (cfd < 0) break;
+                handleAcceptedConnection(cfd);
+            }
+        }
+
+        for (size_t i = 0; i < old_count; ++i) {
+            if (clients_.size() <= i || clients_[i].fd < 0) continue;
+            if (fds[1 + i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                readClientFrames(clients_[i]);
+            }
+        }
+
+        // Drop closed clients.
+        bool any_handshaken = false;
+        for (size_t i = 0; i < clients_.size();) {
+            if (clients_[i].fd < 0) {
+                clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+        for (const auto& c : clients_) any_handshaken = any_handshaken || c.handshaken;
+        if (!any_handshaken) world_.clearInput();
+
+        now = Clock::now();
+        if (now >= next_tick) {
+            const float dt = std::chrono::duration<float>(now - last_tick).count();
+            last_tick = now;
+            tick(dt);
+            next_tick = now + tick_dt;
+        }
+    }
+
+    running_ = false;
+    stop();
+    return 0;
+}
+
+void Host::tick(float dt)
+{
+    if (dt <= 0.0f || dt > 1.0f) dt = 1.0f / 30.0f;
+    server_time_ms_ += static_cast<double>(dt) * 1000.0;
+    world_.step(dt);
+    broadcastState();
+}
+
+void Host::handleAcceptedConnection(int fd)
+{
+    setTimeouts(fd, 1500, 2000);
+    HttpRequest req;
+    if (!readHttpRequest(fd, req)) {
+        close(fd);
+        return;
+    }
+    const bool wants_ws = req.headers.count("upgrade") && toLower(req.headers.at("upgrade")) == "websocket";
+    if (wants_ws) {
+        if (req.method != "GET" || req.path != "/ws/player") {
+            sendHttpResponse(fd, jsonResponse(404, "{\"error\":\"not_found\"}"));
+            close(fd);
+            return;
+        }
+        const auto it = req.headers.find("sec-websocket-key");
+        const auto vit = req.headers.find("sec-websocket-version");
+        if (it == req.headers.end() || it->second.empty() || vit == req.headers.end() || vit->second != "13") {
+            sendHttpResponse(fd, jsonResponse(426, "{\"error\":\"websocket_upgrade_required\"}"));
+            close(fd);
+            return;
+        }
+        const std::string accept = ws::acceptKey(it->second);
+        const std::string resp = "HTTP/1.1 101 Switching Protocols\r\n"
+                                 "Upgrade: websocket\r\n"
+                                 "Connection: Upgrade\r\n"
+                                 "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+        if (!sendAllTimeout(fd, resp.data(), resp.size(), 2000)) {
+            close(fd);
+            return;
+        }
+        setNonBlocking(fd);
+        WsClient client;
+        client.fd = fd;
+        clients_.push_back(std::move(client));
+        if (options_.verbose) std::fprintf(stderr, "[host] websocket client connected (fd=%d)\n", fd);
+        return;
+    }
+
+    HttpResponse resp = routeHttp(req);
+    sendHttpResponse(fd, resp);
+    close(fd);
+}
+
+bool Host::readHttpRequest(int fd, HttpRequest& out)
+{
+    std::string buf;
+    buf.reserve(1024);
+    char tmp[4096];
+    size_t header_end = std::string::npos;
+    while (header_end == std::string::npos) {
+        const ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) return false;
+        buf.append(tmp, static_cast<size_t>(n));
+        if (buf.size() > kMaxHeaderBytes) return false;
+        header_end = buf.find("\r\n\r\n");
+    }
+    const std::string head = buf.substr(0, header_end);
+    const std::string rest = buf.substr(header_end + 4);
+
+    size_t line_end = head.find("\r\n");
+    const std::string request_line = line_end == std::string::npos ? head : head.substr(0, line_end);
+    {
+        const size_t s1 = request_line.find(' ');
+        const size_t s2 = s1 == std::string::npos ? std::string::npos : request_line.find(' ', s1 + 1);
+        if (s1 == std::string::npos || s2 == std::string::npos) return false;
+        out.method = request_line.substr(0, s1);
+        const std::string target = request_line.substr(s1 + 1, s2 - s1 - 1);
+        const size_t q = target.find('?');
+        if (q == std::string::npos) {
+            out.path = target;
+        } else {
+            out.path = target.substr(0, q);
+            out.query = target.substr(q + 1);
+        }
+    }
+    size_t pos = line_end == std::string::npos ? head.size() : line_end + 2;
+    while (pos < head.size()) {
+        size_t eol = head.find("\r\n", pos);
+        if (eol == std::string::npos) eol = head.size();
+        const std::string line = head.substr(pos, eol - pos);
+        pos = eol + 2;
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos) continue;
+        out.headers[toLower(trim(line.substr(0, colon)))] = trim(line.substr(colon + 1));
+    }
+
+    size_t content_length = 0;
+    if (const auto it = out.headers.find("content-length"); it != out.headers.end()) {
+        try {
+            content_length = static_cast<size_t>(std::stoull(it->second));
+        } catch (...) {
+            return false;
+        }
+        if (content_length > kMaxBodyBytes) return false;
+    }
+    out.body = rest;
+    while (out.body.size() < content_length) {
+        const ssize_t n = recv(fd, tmp, sizeof(tmp), 0);
+        if (n <= 0) return false;
+        out.body.append(tmp, static_cast<size_t>(n));
+        if (out.body.size() > kMaxBodyBytes) return false;
+    }
+    if (out.body.size() > content_length) out.body.resize(content_length);
+    return true;
+}
+
+Host::HttpResponse Host::jsonResponse(int status, const std::string& body)
+{
+    HttpResponse r;
+    r.status = status;
+    r.content_type = "application/json; charset=utf-8";
+    r.body = body;
+    return r;
+}
+
+Host::HttpResponse Host::routeHttp(const HttpRequest& req)
+{
+    if (req.method != "GET" && req.method != "HEAD") {
+        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only\"}");
+    }
+    if (req.path == "/favicon.ico") {
+        HttpResponse r;
+        r.status = 204;
+        return r;
+    }
+    if (req.path == "/api/health") {
+        return jsonResponse(200, "{\"ok\":true,\"app\":\"webviewer\"}");
+    }
+    if (req.path == "/api/session") {
+        json::Value out = json::Value::objectValue();
+        out["app"] = json::Value::stringValue("webviewer");
+        out["protocol"] = json::Value::stringValue(kProtocol);
+        out["mode"] = json::Value::stringValue("local");
+        out["playerMode"] = json::Value::stringValue("player");
+        out["readOnly"] = json::Value::booleanValue(true);
+        json::Value scene = json::Value::objectValue();
+        scene["id"] = json::Value::stringValue(scene_.sceneId());
+        scene["title"] = json::Value::stringValue(scene_.title());
+        scene["formatVersion"] = json::Value::numberValue(scene_.formatVersion());
+        out["scene"] = std::move(scene);
+        return jsonResponse(200, out.dump());
+    }
+    if (req.path == "/api/scene") {
+        return jsonResponse(200, scene_.toApiJson().dump());
+    }
+    if (startsWith(req.path, "/assets/")) {
+        const std::string rel = req.path.substr(std::strlen("/assets/"));
+        hybridworld::inrealm::local_pack::LocalSceneAsset asset;
+        if (!scene_.findAsset(rel, asset)) {
+            return jsonResponse(404, "{\"error\":\"asset_not_found\"}");
+        }
+        const fs::path full = fs::path(scene_.installDir()) / rel;
+        std::error_code ec;
+        if (!fs::is_regular_file(full, ec)) {
+            return jsonResponse(404, "{\"error\":\"asset_not_found\"}");
+        }
+        const uintmax_t sz = fs::file_size(full, ec);
+        if (ec || sz > kMaxStaticFileBytes) return jsonResponse(404, "{\"error\":\"asset_unavailable\"}");
+        std::ifstream in(full, std::ios::binary);
+        if (!in) return jsonResponse(404, "{\"error\":\"asset_unavailable\"}");
+        HttpResponse r;
+        r.status = 200;
+        r.content_type = contentTypeForPath(rel);
+        r.body.resize(static_cast<size_t>(sz));
+        if (sz > 0) in.read(r.body.data(), static_cast<std::streamsize>(sz));
+        r.extra_headers.emplace_back("Cache-Control", "no-cache");
+        return r;
+    }
+    if (startsWith(req.path, "/api/")) {
+        return jsonResponse(404, "{\"error\":\"not_found\"}");
+    }
+    return serveStatic(req.path);
+}
+
+Host::HttpResponse Host::serveStatic(const std::string& path)
+{
+    std::string clean = path == "/" ? std::string("/index.html") : path;
+    if (clean.find('\\') != std::string::npos || clean.find('\0') != std::string::npos) {
+        return jsonResponse(400, "{\"error\":\"bad_path\"}");
+    }
+    // Split segments, reject traversal / empty dot segments.
+    std::vector<std::string> segments;
+    size_t pos = 0;
+    while (pos < clean.size()) {
+        size_t slash = clean.find('/', pos);
+        if (slash == std::string::npos) slash = clean.size();
+        const std::string seg = urlDecode(clean.substr(pos, slash - pos));
+        if (!seg.empty()) {
+            if (seg == "." || seg == ".." || seg.find('/') != std::string::npos) {
+                return jsonResponse(400, "{\"error\":\"bad_path\"}");
+            }
+            segments.push_back(seg);
+        }
+        pos = slash + 1;
+    }
+    fs::path full = fs::path(web_root_canonical_);
+    for (const auto& s : segments) full /= s;
+    std::error_code ec;
+    const fs::path canon = fs::weakly_canonical(full, ec);
+    if (ec) return jsonResponse(404, "{\"error\":\"not_found\"}");
+    const std::string canon_str = canon.string();
+    if (canon_str != web_root_canonical_ &&
+        !startsWith(canon_str, (web_root_canonical_ + "/").c_str())) {
+        return jsonResponse(400, "{\"error\":\"bad_path\"}");
+    }
+    if (!fs::is_regular_file(canon, ec)) return jsonResponse(404, "{\"error\":\"not_found\"}");
+    const uintmax_t sz = fs::file_size(canon, ec);
+    if (ec || sz > kMaxStaticFileBytes) return jsonResponse(404, "{\"error\":\"not_found\"}");
+    std::ifstream in(canon, std::ios::binary);
+    if (!in) return jsonResponse(404, "{\"error\":\"not_found\"}");
+    HttpResponse r;
+    r.status = 200;
+    r.content_type = contentTypeForPath(canon_str);
+    r.body.resize(static_cast<size_t>(sz));
+    if (sz > 0) in.read(r.body.data(), static_cast<std::streamsize>(sz));
+    r.extra_headers.emplace_back("Cache-Control", "no-cache");
+    r.extra_headers.emplace_back("X-Content-Type-Options", "nosniff");
+    return r;
+}
+
+bool Host::sendAll(int fd, const char* data, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len) {
+        const ssize_t n = send(fd, data + sent, len - sent, MSG_NOSIGNAL);
+        if (n > 0) {
+            sent += static_cast<size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            pollfd pfd{fd, POLLOUT, 0};
+            const int pr = poll(&pfd, 1, 500);
+            if (pr <= 0) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool Host::sendAllTimeout(int fd, const char* data, size_t len, int timeout_ms)
+{
+    size_t sent = 0;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (sent < len) {
+        const ssize_t n = send(fd, data + sent, len - sent, MSG_NOSIGNAL);
+        if (n > 0) {
+            sent += static_cast<size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (Clock::now() > deadline) return false;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            pollfd pfd{fd, POLLOUT, 0};
+            poll(&pfd, 1, 100);
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+void Host::sendHttpResponse(int fd, const HttpResponse& resp)
+{
+    std::string out = "HTTP/1.1 " + std::to_string(resp.status) + " " + statusText(resp.status) + "\r\n";
+    out += "Content-Type: " + resp.content_type + "\r\n";
+    out += "Content-Length: " + std::to_string(resp.body.size()) + "\r\n";
+    out += "Connection: close\r\n";
+    for (const auto& kv : resp.extra_headers) out += kv.first + ": " + kv.second + "\r\n";
+    out += "\r\n";
+    out += resp.body;
+    sendAllTimeout(fd, out.data(), out.size(), 5000);
+}
+
+void Host::sendFrame(WsClient& client, uint8_t opcode, const std::string& payload)
+{
+    if (client.fd < 0) return;
+    const std::string frame = ws::encodeFrame(opcode, payload);
+    if (!sendAll(client.fd, frame.data(), frame.size())) {
+        close(client.fd);
+        client.fd = -1;
+    }
+}
+
+void Host::sendJson(WsClient& client, const json::Value& value)
+{
+    sendFrame(client, ws::kOpText, value.dump());
+}
+
+json::Value Host::buildError(const std::string& code, const std::string& message) const
+{
+    json::Value v = json::Value::objectValue();
+    v["type"] = json::Value::stringValue("error");
+    v["code"] = json::Value::stringValue(code);
+    v["message"] = json::Value::stringValue(message);
+    return v;
+}
+
+json::Value Host::buildHelloOk() const
+{
+    using json::Value;
+    const PlayerState st = world_.state();
+    Value out = Value::objectValue();
+    out["type"] = Value::stringValue("hello_ok");
+    out["protocol"] = Value::stringValue(kProtocol);
+    out["serverTimeMs"] = Value::numberValue(server_time_ms_);
+    out["tickRate"] = Value::numberValue(PlayerWorld::kTickRate);
+    {
+        Value session = Value::objectValue();
+        session["mode"] = Value::stringValue("local");
+        session["playerMode"] = Value::stringValue("player");
+        session["readOnly"] = Value::booleanValue(true);
+        out["session"] = std::move(session);
+    }
+    {
+        Value scene = Value::objectValue();
+        scene["id"] = Value::stringValue(scene_.sceneId());
+        scene["title"] = Value::stringValue(scene_.title());
+        scene["formatVersion"] = Value::numberValue(scene_.formatVersion());
+        out["scene"] = std::move(scene);
+    }
+    {
+        Value spawn = Value::objectValue();
+        spawn["x"] = Value::numberValue(st.x);
+        spawn["y"] = Value::numberValue(st.y);
+        spawn["z"] = Value::numberValue(st.z);
+        spawn["yaw"] = Value::numberValue(st.yaw);
+        out["spawn"] = std::move(spawn);
+    }
+    {
+        Value world = Value::objectValue();
+        Value anchor = Value::arrayValue();
+        anchor.push(Value::numberValue(scene_.anchorX()));
+        anchor.push(Value::numberValue(scene_.anchorY()));
+        anchor.push(Value::numberValue(scene_.anchorZ()));
+        world["anchor"] = std::move(anchor);
+        Value bounds = Value::objectValue();
+        Value bmin = Value::arrayValue();
+        bmin.push(Value::numberValue(scene_.minX()));
+        bmin.push(Value::numberValue(scene_.minY()));
+        Value bmax = Value::arrayValue();
+        bmax.push(Value::numberValue(scene_.maxX()));
+        bmax.push(Value::numberValue(scene_.maxY()));
+        bounds["min"] = std::move(bmin);
+        bounds["max"] = std::move(bmax);
+        world["bounds"] = std::move(bounds);
+        world["eyeHeight"] = Value::numberValue(world_.eyeHeight());
+        world["ceilingZ"] = Value::numberValue(world_.ceilingZ());
+        out["world"] = std::move(world);
+    }
+    Value layers = Value::arrayValue();
+    for (const auto& layer : scene_.layers()) {
+        Value lv = Value::objectValue();
+        lv["name"] = Value::stringValue(layer.name);
+        lv["minZ"] = Value::numberValue(layer.min_z);
+        lv["maxZ"] = Value::numberValue(layer.max_z);
+        Value poly = Value::arrayValue();
+        for (const auto& pt : layer.polygon_xy) {
+            Value p = Value::arrayValue();
+            p.push(Value::numberValue(pt[0]));
+            p.push(Value::numberValue(pt[1]));
+            poly.push(std::move(p));
+        }
+        lv["polygon"] = std::move(poly);
+        layers.push(std::move(lv));
+    }
+    out["layers"] = std::move(layers);
+    return out;
+}
+
+json::Value Host::buildState() const
+{
+    using json::Value;
+    const PlayerState& st = world_.state();
+    Value out = Value::objectValue();
+    out["type"] = Value::stringValue("state");
+    out["seq"] = Value::numberValue(static_cast<double>(st.seq));
+    out["serverTimeMs"] = Value::numberValue(server_time_ms_);
+    Value pos = Value::arrayValue();
+    pos.push(Value::numberValue(st.x));
+    pos.push(Value::numberValue(st.y));
+    pos.push(Value::numberValue(st.z));
+    out["pos"] = std::move(pos);
+    out["yaw"] = Value::numberValue(st.yaw);
+    out["pitch"] = Value::numberValue(st.pitch);
+    out["onGround"] = Value::booleanValue(st.on_ground);
+    out["flying"] = Value::booleanValue(st.flying);
+    out["eyeHeight"] = Value::numberValue(world_.eyeHeight());
+    out["groundZ"] = Value::numberValue(world_.groundZAt(st.x, st.y));
+    return out;
+}
+
+void Host::broadcastState()
+{
+    const json::Value st = buildState();
+    const std::string payload = st.dump();
+    bool any = false;
+    for (auto& c : clients_) {
+        if (c.fd < 0 || !c.handshaken) continue;
+        any = true;
+        const std::string frame = ws::encodeFrame(ws::kOpText, payload);
+        if (!sendAll(c.fd, frame.data(), frame.size())) {
+            close(c.fd);
+            c.fd = -1;
+        }
+    }
+    (void)any;
+}
+
+void Host::readClientFrames(WsClient& client)
+{
+    if (client.fd < 0) return;
+    for (;;) {
+        uint8_t buf[8192];
+        const ssize_t n = recv(client.fd, buf, sizeof(buf), 0);
+        if (n > 0) {
+            client.inbuf.insert(client.inbuf.end(), buf, buf + n);
+            if (client.inbuf.size() > ws::kMaxMessageBytes + 64) {
+                sendFrame(client, ws::kOpClose, std::string("\x03\xF1", 2)); // 1009 message too big
+                if (client.fd >= 0) {
+                    close(client.fd);
+                    client.fd = -1;
+                }
+                return;
+            }
+            continue;
+        }
+        if (n == 0) {
+            close(client.fd);
+            client.fd = -1;
+            return;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        close(client.fd);
+        client.fd = -1;
+        return;
+    }
+
+    size_t offset = 0;
+    while (client.fd >= 0) {
+        ws::Frame frame;
+        std::string err;
+        const ws::DecodeResult r = ws::decodeFrame(client.inbuf, offset, frame, err);
+        if (r == ws::DecodeResult::NeedMore) break;
+        if (r == ws::DecodeResult::Error) {
+            std::fprintf(stderr, "[host] websocket protocol error: %s\n", err.c_str());
+            sendFrame(client, ws::kOpClose, std::string("\x03\xEA", 2)); // 1002 protocol error
+            if (client.fd >= 0) {
+                close(client.fd);
+                client.fd = -1;
+            }
+            return;
+        }
+        if (frame.opcode == ws::kOpPing) {
+            sendFrame(client, ws::kOpPong, frame.payload);
+        } else if (frame.opcode == ws::kOpPong) {
+            // ignore
+        } else if (frame.opcode == ws::kOpClose) {
+            sendFrame(client, ws::kOpClose, frame.payload.substr(0, 2));
+            if (client.fd >= 0) {
+                close(client.fd);
+                client.fd = -1;
+            }
+            return;
+        } else if (frame.opcode == ws::kOpBinary) {
+            sendFrame(client, ws::kOpClose, std::string("\x03\xEB", 2)); // 1003 unsupported data
+            if (client.fd >= 0) {
+                close(client.fd);
+                client.fd = -1;
+            }
+            return;
+        } else if (frame.opcode == ws::kOpText || frame.opcode == ws::kOpContinuation) {
+            if (frame.opcode == ws::kOpText) {
+                if (client.fragment_open) {
+                    sendFrame(client, ws::kOpClose, std::string("\x03\xEA", 2));
+                    if (client.fd >= 0) {
+                        close(client.fd);
+                        client.fd = -1;
+                    }
+                    return;
+                }
+                if (frame.fin) {
+                    handleClientMessage(client, frame.payload);
+                } else {
+                    client.fragment = frame.payload;
+                    client.fragment_opcode = ws::kOpText;
+                    client.fragment_open = true;
+                }
+            } else {
+                if (!client.fragment_open) {
+                    sendFrame(client, ws::kOpClose, std::string("\x03\xEA", 2));
+                    if (client.fd >= 0) {
+                        close(client.fd);
+                        client.fd = -1;
+                    }
+                    return;
+                }
+                client.fragment += frame.payload;
+                if (client.fragment.size() > ws::kMaxMessageBytes) {
+                    sendFrame(client, ws::kOpClose, std::string("\x03\xF1", 2));
+                    if (client.fd >= 0) {
+                        close(client.fd);
+                        client.fd = -1;
+                    }
+                    return;
+                }
+                if (frame.fin) {
+                    const std::string full = std::move(client.fragment);
+                    client.fragment.clear();
+                    client.fragment_open = false;
+                    handleClientMessage(client, full);
+                }
+            }
+        } else {
+            sendFrame(client, ws::kOpClose, std::string("\x03\xEA", 2));
+            if (client.fd >= 0) {
+                close(client.fd);
+                client.fd = -1;
+            }
+            return;
+        }
+    }
+    if (offset > 0) client.inbuf.erase(client.inbuf.begin(), client.inbuf.begin() + static_cast<std::ptrdiff_t>(offset));
+}
+
+void Host::handleClientMessage(WsClient& client, const std::string& text)
+{
+    json::Value msg;
+    std::string err;
+    if (!json::parse(text, msg, err) || !msg.isObject()) {
+        sendJson(client, buildError("bad_json", "message is not a JSON object"));
+        return;
+    }
+    const std::string type = msg.find("type") ? msg.find("type")->text() : std::string();
+    if (type.empty()) {
+        sendJson(client, buildError("bad_message", "message.type is required"));
+        return;
+    }
+    if (type == "hello") {
+        const std::string proto = msg.find("protocol") ? msg.find("protocol")->text() : std::string();
+        if (proto != kProtocol) {
+            sendJson(client, buildError("bad_protocol", std::string("expected protocol ") + kProtocol));
+            return;
+        }
+        client.handshaken = true;
+        sendJson(client, buildHelloOk());
+        sendJson(client, buildState());
+        return;
+    }
+    if (type == "ping") {
+        json::Value pong = json::Value::objectValue();
+        pong["type"] = json::Value::stringValue("pong");
+        if (const json::Value* t = msg.find("t")) pong["t"] = *t;
+        sendJson(client, pong);
+        return;
+    }
+    if (!client.handshaken) {
+        sendJson(client, buildError("handshake_required", "send hello before other messages"));
+        return;
+    }
+    if (type == "input") {
+        PlayerInput in;
+        bool ok = true;
+        if (const json::Value* move = msg.find("move")) {
+            if (!move->isArray() || move->array.size() != 2 || !move->array[0].isNumber() ||
+                !move->array[1].isNumber()) {
+                ok = false;
+            } else {
+                in.move_forward = static_cast<float>(move->array[0].number);
+                in.move_strafe = static_cast<float>(move->array[1].number);
+            }
+        }
+        if (const json::Value* run = msg.find("run"); run && run->isBool()) in.run = run->boolean;
+        if (const json::Value* look = msg.find("look")) {
+            if (!look->isArray() || look->array.size() != 2 || !look->array[0].isNumber() ||
+                !look->array[1].isNumber()) {
+                ok = false;
+            } else {
+                in.look_dyaw = static_cast<float>(look->array[0].number);
+                in.look_dpitch = static_cast<float>(look->array[1].number);
+            }
+        }
+        if (const json::Value* jump = msg.find("jump")) in.jump = jump->flag(false);
+        if (const json::Value* fly = msg.find("fly")) in.toggle_fly = fly->flag(false);
+        if (const json::Value* vertical = msg.find("vertical"); vertical && vertical->isNumber()) {
+            in.vertical = static_cast<float>(vertical->number);
+        }
+        if (!ok || !std::isfinite(in.move_forward) || !std::isfinite(in.move_strafe) ||
+            !std::isfinite(in.look_dyaw) || !std::isfinite(in.look_dpitch) || !std::isfinite(in.vertical)) {
+            sendJson(client, buildError("bad_input", "input fields have invalid types or values"));
+            return;
+        }
+        world_.queueInput(in);
+        return;
+    }
+    // Player mode is read-only: every other message type (edit/create/delete/
+    // publish/...) is rejected. There is no Creator path in the webviewer.
+    sendJson(client, buildError("read_only",
+                                "Player mode is read-only: message type '" + type + "' is not permitted"));
+}
+
+} // namespace wv

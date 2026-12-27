@@ -1,0 +1,107 @@
+#pragma once
+
+// webviewer host: loopback HTTP + WebSocket server that owns the Player-mode
+// world (scene pack, visibility policy, physics) and serves the static
+// three.js front-end. Security boundary: binds 127.0.0.1 by default, every
+// client is unprivileged and can only read the scene and send movement
+// intents; mutating / Creator-mode messages are rejected as read-only.
+
+#include "player_world.h"
+#include "scene.h"
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace wv {
+
+struct HostOptions {
+    std::string pack_path;
+    std::string library_root;
+    std::string web_root;
+    std::string bind_address{"127.0.0.1"};
+    int port{8040};
+    bool has_spawn{false};
+    float spawn_x{0.0f};
+    float spawn_y{0.0f};
+    float spawn_yaw{0.0f};
+    bool verbose{false};
+};
+
+class Host {
+public:
+    Host() = default;
+    ~Host();
+
+    bool start(const HostOptions& options, std::string& out_error);
+    void stop();
+    // Async-signal-safe: only flips the stop flag; the run loop exits on its next poll wake-up.
+    void requestStop() { stop_.store(true, std::memory_order_relaxed); }
+    // Blocking event loop. Returns the process exit code.
+    int run();
+
+    int port() const { return bound_port_; }
+    const SceneRuntime& scene() const { return scene_; }
+    const PlayerWorld& world() const { return world_; }
+
+private:
+    struct WsClient {
+        int fd{-1};
+        bool handshaken{false};
+        bool close_after_flush{false};
+        std::vector<uint8_t> inbuf;
+        std::string fragment;
+        uint8_t fragment_opcode{0};
+        bool fragment_open{false};
+    };
+
+    struct HttpRequest {
+        std::string method;
+        std::string path;
+        std::string query;
+        std::map<std::string, std::string> headers;
+        std::string body;
+    };
+
+    struct HttpResponse {
+        int status{200};
+        std::string content_type{"application/json; charset=utf-8"};
+        std::string body;
+        std::vector<std::pair<std::string, std::string>> extra_headers;
+    };
+
+    void handleAcceptedConnection(int fd);
+    bool readHttpRequest(int fd, HttpRequest& out);
+    HttpResponse routeHttp(const HttpRequest& req);
+    HttpResponse serveStatic(const std::string& path);
+    HttpResponse jsonResponse(int status, const std::string& body);
+    void sendHttpResponse(int fd, const HttpResponse& resp);
+
+    void readClientFrames(WsClient& client);
+    void handleClientMessage(WsClient& client, const std::string& text);
+    void sendJson(WsClient& client, const json::Value& value);
+    void sendFrame(WsClient& client, uint8_t opcode, const std::string& payload);
+    void dropClient(size_t index);
+    void broadcastState();
+    void tick(float dt);
+    bool sendAll(int fd, const char* data, size_t len);
+    static bool sendAllTimeout(int fd, const char* data, size_t len, int timeout_ms);
+    json::Value buildHelloOk() const;
+    json::Value buildState() const;
+    json::Value buildError(const std::string& code, const std::string& message) const;
+
+    HostOptions options_;
+    SceneRuntime scene_;
+    PlayerWorld world_;
+    std::string web_root_canonical_;
+    int listen_fd_{-1};
+    int bound_port_{0};
+    std::atomic<bool> stop_{false};
+    bool running_{false};
+    std::vector<WsClient> clients_;
+    double server_time_ms_{0.0};
+};
+
+} // namespace wv

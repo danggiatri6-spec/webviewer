@@ -1,0 +1,182 @@
+#include "webviewer/host.h"
+
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <sys/stat.h>
+
+namespace {
+
+wv::Host* g_host = nullptr;
+
+extern "C" void handleSignal(int)
+{
+    if (g_host) g_host->requestStop();
+}
+
+void printUsage(const char* argv0)
+{
+    std::printf(
+        "webviewer-host - InRealm Player Mode hybrid host (C++ world authority + three.js view)\n"
+        "\n"
+        "Usage:\n"
+        "  %s --pack <scene.inrealm> [options]\n"
+        "\n"
+        "Options:\n"
+        "  --pack <file>       .inrealm scene pack to install and play (required)\n"
+        "  --library <dir>     local scene library directory\n"
+        "                      (default: $XDG_DATA_HOME/webviewer/library or ~/.local/share/webviewer/library)\n"
+        "  --web-root <dir>    directory containing the three.js front-end (default: ./web next to repo)\n"
+        "  --bind <addr>       loopback address to bind (default: 127.0.0.1)\n"
+        "  --port <n>          TCP port, 0 = ephemeral (default: 8040)\n"
+        "  --spawn <x,y[,yaw]> explicit spawn point in region-local meters (default: auto, scene centre)\n"
+        "  --verbose           log connection events to stderr\n"
+        "  --help              show this help\n",
+        argv0);
+}
+
+bool dirExists(const std::string& p)
+{
+    struct stat st{};
+    return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+std::string defaultLibraryRoot()
+{
+    if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg) {
+        return std::string(xdg) + "/webviewer/library";
+    }
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return std::string(home) + "/.local/share/webviewer/library";
+    }
+    return "./webviewer-library";
+}
+
+std::string defaultWebRoot(const char* argv0)
+{
+    if (const char* env = std::getenv("WEBVIEWER_WEB_ROOT"); env && *env && dirExists(env)) return env;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path exe = fs::weakly_canonical(fs::path("/proc/self/exe"), ec);
+    if (!ec) {
+        const fs::path candidates[] = {exe.parent_path().parent_path() / "web", exe.parent_path() / "web"};
+        for (const auto& c : candidates) {
+            if (dirExists(c.string())) return c.string();
+        }
+    }
+    (void)argv0;
+    if (dirExists("web")) return "web";
+    return std::string();
+}
+
+bool parseSpawn(const std::string& spec, wv::HostOptions& opts, std::string& err)
+{
+    float vals[3] = {0.0f, 0.0f, 0.0f};
+    int count = 0;
+    size_t pos = 0;
+    while (pos <= spec.size() && count < 3) {
+        const size_t comma = spec.find(',', pos);
+        const std::string part = spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        char* end = nullptr;
+        vals[count] = std::strtof(part.c_str(), &end);
+        if (part.empty() || !end || *end != '\0') {
+            err = "--spawn expects x,y[,yaw]";
+            return false;
+        }
+        ++count;
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+    if (count < 2) {
+        err = "--spawn expects x,y[,yaw]";
+        return false;
+    }
+    opts.has_spawn = true;
+    opts.spawn_x = vals[0];
+    opts.spawn_y = vals[1];
+    opts.spawn_yaw = count >= 3 ? vals[2] * 3.14159265358979f / 180.0f : 0.0f;
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    wv::HostOptions opts;
+    opts.library_root = defaultLibraryRoot();
+    opts.web_root = defaultWebRoot(argv[0]);
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto needValue = [&](const char* name) -> const char* {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "error: %s requires a value\n", name);
+                std::exit(2);
+            }
+            return argv[++i];
+        };
+        if (arg == "--help" || arg == "-h") {
+            printUsage(argv[0]);
+            return 0;
+        } else if (arg == "--pack") {
+            opts.pack_path = needValue("--pack");
+        } else if (arg == "--library") {
+            opts.library_root = needValue("--library");
+        } else if (arg == "--web-root") {
+            opts.web_root = needValue("--web-root");
+        } else if (arg == "--bind") {
+            opts.bind_address = needValue("--bind");
+        } else if (arg == "--port") {
+            opts.port = std::atoi(needValue("--port"));
+            if (opts.port < 0 || opts.port > 65535) {
+                std::fprintf(stderr, "error: --port out of range\n");
+                return 2;
+            }
+        } else if (arg == "--spawn") {
+            std::string err;
+            if (!parseSpawn(needValue("--spawn"), opts, err)) {
+                std::fprintf(stderr, "error: %s\n", err.c_str());
+                return 2;
+            }
+        } else if (arg == "--verbose") {
+            opts.verbose = true;
+        } else {
+            std::fprintf(stderr, "error: unknown argument %s\n", arg.c_str());
+            printUsage(argv[0]);
+            return 2;
+        }
+    }
+    if (opts.pack_path.empty()) {
+        std::fprintf(stderr, "error: --pack <file.inrealm> is required\n");
+        printUsage(argv[0]);
+        return 2;
+    }
+    if (opts.web_root.empty() || !dirExists(opts.web_root)) {
+        std::fprintf(stderr, "error: web root not found (use --web-root <dir>)\n");
+        return 1;
+    }
+
+    std::signal(SIGINT, handleSignal);
+    std::signal(SIGTERM, handleSignal);
+    std::signal(SIGPIPE, SIG_IGN);
+
+    wv::Host host;
+    std::string err;
+    if (!host.start(opts, err)) {
+        std::fprintf(stderr, "webviewer-host: %s\n", err.c_str());
+        return 1;
+    }
+    g_host = &host;
+    const std::string display_host = opts.bind_address == "0.0.0.0" ? "127.0.0.1" : opts.bind_address;
+    std::printf("webviewer-host listening on http://%s:%d (scene=%s, title=\"%s\", player-mode=read-only)\n",
+                display_host.c_str(), host.port(), host.scene().sceneId().c_str(), host.scene().title().c_str());
+    std::fflush(stdout);
+
+    const int rc = host.run();
+    g_host = nullptr;
+    std::printf("webviewer-host stopped\n");
+    return rc;
+}
