@@ -1,11 +1,11 @@
 {
   "manifestVersion": 1,
   "id": "media",
-  "name": "音频与媒体流",
-  "version": "0.1.0",
-  "description": "地块音乐流与媒体播放信息（对应 llaudio / media_plugins / llmediasettings）。",
-  "slModules": ["llaudio", "media_plugins", "llmediasettings"],
-  "permissions": ["media.streams.read"],
+  "name": "地块音频与媒体流",
+  "version": "0.2.0",
+  "description": "地块音乐流 / Media-on-a-Prim 条目与播放状态（对应 llaudio、llmediaentry、LLStreamingAudio）。",
+  "slModules": ["llaudio", "llmediaentry", "llstreamingaudio"],
+  "permissions": ["media.streams.read", "media.playback.read"],
   "entry": "main.py",
   "autostart": false
 }
