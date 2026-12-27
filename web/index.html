@@ -36,6 +36,9 @@
     <button id="btnExtensions" class="hud-ext-btn" type="button" title="扩展管理（SL 模块）">
       <span class="hud-ext-icon">🧩</span> 扩展 <span id="extCount" class="ext-count">—</span>
     </button>
+    <button id="btnPocket" class="hud-ext-btn hud-pocket-btn" type="button" title="挂机模式（H）：停止 3D 渲染，保持聊天/连接">
+      <span class="hud-ext-icon">💤</span> <span id="pocketLabel">挂机模式</span> <span id="pocketState" class="ext-count">GPU 0</span>
+    </button>
   </div>
 
   <!-- Crosshair (desktop) -->
@@ -67,6 +70,7 @@
         <li><kbd>P</kbd> 付款</li>
         <li><kbd>Enter</kbd> 聊天</li>
         <li><kbd>G</kbd> 扩展管理</li>
+        <li><kbd>H</kbd> 挂机模式（停止 3D 渲染）</li>
         <li><kbd>Esc</kbd> 释放鼠标</li>
       </ul>
     </div>
@@ -108,6 +112,17 @@
         <button id="payCancel" type="button">取消</button>
         <button id="payConfirm" type="button" class="primary">确认付款</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Pocket Mode (standby): 3D render loop stopped, connection/chat kept alive -->
+  <div id="pocketOverlay" class="pocket-overlay hidden" aria-label="挂机模式">
+    <div class="pocket-card">
+      <div class="pocket-icon">💤</div>
+      <h2>挂机模式 · 3D 渲染已暂停</h2>
+      <p class="pocket-desc">GPU 占用已归零；WebSocket 连接、聊天与音乐保持在线。</p>
+      <button id="pocketResume" type="button">点一下恢复 3D 画面</button>
+      <div id="pocketInfo" class="pocket-info">—</div>
     </div>
   </div>
 

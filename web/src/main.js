@@ -134,6 +134,9 @@ async function boot() {
   let lastFpsAt = performance.now();
   let chatOpen = false;
   let payTarget = null; // pay target currently shown in the modal
+  let pocketMode = false; // Pocket Mode: 3D render loop stopped, WS/chat kept alive
+  let pocketAuto = false; // entered automatically (tab hidden), so exit on visible
+  let rafId = 0;
 
   const chatForm = document.getElementById('chatForm');
   const chatInput = document.getElementById('chatInput');
@@ -152,7 +155,7 @@ async function boot() {
   }
 
   function refreshInputEnabled() {
-    input.setEnabled(ready && !uiBusy());
+    input.setEnabled(ready && !uiBusy() && !pocketMode);
     if (ready && !input.isTouch) {
       hud.setPromptVisible(!input.pointerLocked && !uiBusy());
     }
@@ -223,6 +226,14 @@ async function boot() {
   });
   // While the pointer is locked the HUD button is unreachable: G opens the panel.
   document.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyH' || e.repeat || !started || chatOpen || payTarget) return;
+    const typingH = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
+    if (typingH) return;
+    e.preventDefault();
+    if (pocketMode) exitPocket();
+    else if (!extensions.isOpen) enterPocket(false);
+  });
+  document.addEventListener('keydown', (e) => {
     if (e.code !== 'KeyG' || e.repeat || !started || chatOpen || payTarget) return;
     const typing = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
     if (typing) return;
@@ -240,6 +251,58 @@ async function boot() {
       payConfirm.click();
     } else if (e.key === 'Escape') {
       closePayModal();
+    }
+  });
+
+  // ---- Pocket Mode (#4): stop three.js rendering, keep the connection alive ----
+  function enterPocket(auto = false) {
+    if (pocketMode || !started) return;
+    pocketMode = true;
+    pocketAuto = !!auto;
+    stopRenderLoop();
+    input.setEnabled(false);
+    if (document.pointerLockElement) document.exitPointerLock();
+    if (extensions.isOpen) extensions.setOpen(false);
+    if (chatOpen) closeChat();
+    hud.setHint('');
+    hud.setPromptVisible(false);
+    hud.setFps(0);
+    hud.setPocket(true, pocketAuto);
+    hud.setPocketInfo(net && net.handshaken
+      ? '连接保持 · 聊天与地块音频继续 · 点一下恢复 3D 画面'
+      : '正在重连 Host · 点一下恢复 3D 画面');
+  }
+
+  function exitPocket() {
+    if (!pocketMode) return;
+    pocketMode = false;
+    pocketAuto = false;
+    world.resetClock();
+    hud.setPocket(false);
+    startRenderLoop();
+    refreshInputEnabled();
+    if (ready && started && !input.isTouch && !uiBusy()) input.requestPointerLock();
+  }
+
+  document.getElementById('btnPocket')?.addEventListener('click', () => {
+    if (pocketMode) exitPocket();
+    else enterPocket(false);
+  });
+  document.getElementById('pocketOverlay')?.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    exitPocket();
+  });
+  document.getElementById('pocketResume')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    exitPocket();
+  });
+  // Auto Pocket Mode when the tab/app goes to background (phone locked / switched away).
+  document.addEventListener('visibilitychange', () => {
+    if (!started) return;
+    if (document.hidden) {
+      if (!pocketMode) enterPocket(true);
+    } else if (pocketMode && pocketAuto) {
+      exitPocket();
     }
   });
 
@@ -391,12 +454,17 @@ async function boot() {
     onDisconnected: () => {
       hud.setNet('reconnecting');
       if (started) hud.setReconnect(true);
+      if (pocketMode) hud.setPocketInfo('连接断开，正在重连 Host…（聊天会在恢复后补齐）');
     },
     onClose: () => {
       if (started) hud.setReconnect(true);
       hud.setNet('reconnecting');
+      if (pocketMode) hud.setPocketInfo('与 Host 的连接已断开，正在重连…');
     },
-    onChat: (msg) => hud.appendChatLine(msg),
+    onChat: (msg) => {
+      hud.appendChatLine(msg);
+      if (pocketMode) hud.setPocketInfo(`最新消息 ${msg.name || '?'}：${msg.text || ''}`);
+    },
     onChatLog: (list) => {
       hud.clearChat();
       for (const msg of list) hud.appendChatLine(msg);
@@ -512,7 +580,8 @@ async function boot() {
   }
 
   function frame() {
-    requestAnimationFrame(frame);
+    rafId = 0;
+    if (pocketMode) return;
     const now = performance.now();
     world.renderFrame();
     updateHint(now);
@@ -525,14 +594,35 @@ async function boot() {
       hud.setFps(fps);
     }
     if (started && lastState) hud.setState(lastState);
+    rafId = requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
+
+  function startRenderLoop() {
+    if (rafId || pocketMode) return;
+    world.resetClock();
+    frames = 0;
+    lastFpsAt = performance.now();
+    rafId = requestAnimationFrame(frame);
+  }
+
+  function stopRenderLoop() {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+
+  // Debug/telemetry hook used by browser e2e and future perf HUD.
+  window.__wvDebug = {
+    frames: () => world.frameCount,
+    pocket: () => pocketMode,
+    quality: () => world.qualityInfo(),
+  };
+  startRenderLoop();
 
   // ---- Authoritative input loop ----
   // Movement is sampled on a timer independent of the render frame rate so the
   // host keeps receiving intents even when rendering is slow (software GL).
   setInterval(() => {
-    if (!started || !net.handshaken || !ready) return;
+    if (pocketMode || !started || !net.handshaken || !ready) return;
     if (!uiBusy()) {
       const intent = input.sample(!!lastState?.flying);
       net.send({ type: 'input', ...intent });

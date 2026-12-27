@@ -7,6 +7,7 @@ import { buildSky } from './sky.js';
 import { buildTerrain } from './terrain.js';
 import { buildWater } from './water.js';
 import { buildModels } from './models.js';
+import { DprController, detectQuality, shortestAngle } from './quality.js';
 
 const EYE_DEFAULT = 1.7;
 
@@ -16,8 +17,20 @@ export class WorldRenderer {
     this.sceneDesc = sceneDesc;
     this.onToast = options.onToast || (() => {});
 
+    // Render quality policy (desktop cap 2; mobile cap 1.5 / low-end 1.25 + DRS + draw distance)
+    this.quality = options.quality || detectQuality({
+      coarsePointer: matchMedia('(pointer: coarse)').matches,
+      touch: 'ontouchstart' in window,
+      deviceMemory: navigator.deviceMemory,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      devicePixelRatio: window.devicePixelRatio || 1,
+    });
+    this.dprController = this.quality.drsEnabled
+      ? new DprController({ baseDpr: this.quality.baseDpr })
+      : null;
+    this.currentPixelRatio = this.quality.baseDpr;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = Math.max(0.3, Math.min(3, sceneDesc.environment?.exposure ?? 1.0));
@@ -48,6 +61,14 @@ export class WorldRenderer {
     this.target = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
     this._lastFrame = performance.now();
     this._clock = 0;
+    this._prevYaw = 0;
+    this._prevPitch = 0;
+    this.frameCount = 0;
+    this.paused = false;
+    if (document.body) {
+      document.body.dataset.quality = this.quality.mobile ? (this.quality.lowEnd ? 'mobile-low' : 'mobile') : 'desktop';
+      document.body.dataset.dpr = String(this.currentPixelRatio);
+    }
 
     window.addEventListener('resize', () => this.resize());
   }
@@ -65,6 +86,15 @@ export class WorldRenderer {
     onProgress('加载场景模型…');
     this.modelsGroup = await buildModels(desc, (msg) => this.onToast(msg));
     this.scene.add(this.modelsGroup);
+    // Mobile draw distance: pull the fog far plane in so the 64/96 m cut is soft.
+    if (this.quality.drawDistance > 0 && this.scene.fog) {
+      const far = Math.min(this.scene.fog.far, this.quality.drawDistance);
+      const near = Math.min(this.scene.fog.near, far * 0.45);
+      this.scene.fog.near = near;
+      this.scene.fog.far = far;
+      this.shared.fogNear.value = near;
+      this.shared.fogFar.value = far;
+    }
     onProgress('场景就绪');
   }
 
@@ -89,6 +119,38 @@ export class WorldRenderer {
     this.camera.updateProjectionMatrix();
   }
 
+  _applyPixelRatio(ratio) {
+    if (!Number.isFinite(ratio) || ratio <= 0) return;
+    this.currentPixelRatio = ratio;
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    if (document.body) document.body.dataset.dpr = String(Math.round(ratio * 1000) / 1000);
+  }
+
+  qualityInfo() {
+    return {
+      mobile: this.quality.mobile,
+      lowEnd: this.quality.lowEnd,
+      baseDpr: this.quality.baseDpr,
+      pixelRatio: this.currentPixelRatio,
+      drsEnabled: this.quality.drsEnabled,
+      degraded: this.dprController ? this.dprController.degraded : false,
+      drawDistance: this.quality.drawDistance,
+      shadowMap: this.quality.shadowMap,
+    };
+  }
+
+  // Called when resuming from Pocket Mode so the interpolation clock does not jump.
+  resetClock() {
+    this._lastFrame = performance.now();
+    this._prevYaw = this.current.yaw;
+    this._prevPitch = this.current.pitch;
+  }
+
+  setPaused(paused) {
+    this.paused = !!paused;
+  }
+
   setSpawn(spawn) {
     this.current.x = this.target.x = spawn.x;
     this.current.y = this.target.y = spawn.y;
@@ -111,7 +173,9 @@ export class WorldRenderer {
   }
 
   renderFrame() {
+    if (this.paused) return;
     const now = performance.now();
+    this.frameCount += 1;
     const dt = Math.min(0.1, Math.max(0.001, (now - this._lastFrame) / 1000));
     this._lastFrame = now;
     this._clock += dt;
@@ -136,6 +200,15 @@ export class WorldRenderer {
     const dz = Math.sin(cur.pitch);
     this.camera.position.set(ex, ey, ez);
     this.camera.lookAt(ex + dx, ey + dy, ez + dz);
+
+    // Dynamic resolution scaling: drop DPR while turning fast, restore after calm.
+    if (this.dprController) {
+      const angVel = Math.hypot(shortestAngle(cur.yaw - this._prevYaw), cur.pitch - this._prevPitch) / dt;
+      const ratio = this.dprController.update(now, angVel);
+      if (Math.abs(ratio - this.currentPixelRatio) > 1e-4) this._applyPixelRatio(ratio);
+    }
+    this._prevYaw = cur.yaw;
+    this._prevPitch = cur.pitch;
 
     if (this.water) {
       this.water.material.uniforms.uTime.value = this._clock;

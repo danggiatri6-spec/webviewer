@@ -91,7 +91,7 @@ web/
   index.html app.css
   wasm/           wvcore.js + wvcore.wasm (Emscripten build of the shared C++ core)
   src/            main.js · net.js · localhost.js · wasmcore.js · input.js · extensions.js
-  src/world/      world.js · sky.js · terrain.js · water.js · models.js · pixels.js
+  src/world/      world.js · sky.js · terrain.js · water.js · models.js · pixels.js · quality.js
   src/ui/hud.js
   vendor/three/   three r170 (module + GLTFLoader)
   scenes/coastal/ static bundle: scene.json (REST snapshot + height grid) + assets
@@ -99,7 +99,7 @@ demo/             coastal-demo.inrealm + coastal-demo.interactions.json
 extensions/       Edge-extension-style optional SL modules on a shared SDK (extensions/_sdk/wv_ext.py):
                   inventory · social · media · marketplace — each = main.py + wv_<id>/{model,seed,store,service,api}.py + tests/ + README.md, SQLite per extension under WV_EXT_DATA_DIR
 tools/            make_demo_pack.py · export_web_bundle.py
-tests/            e2e_protocol.mjs · e2e_extensions.mjs · browser_e2e.py · run_extension_tests.py
+tests/            e2e_protocol.mjs · e2e_extensions.mjs · browser_e2e.py · run_extension_tests.py · quality_unit.mjs
 docs/             architecture.md · player-protocol-v1.md · port-map.md · sl-module-webification.md · module-extensions.md · sl-login-gateway-notes.md · screenshots/
 ```
 
@@ -144,14 +144,16 @@ The `.inrealm` manifest schema cannot carry interaction data, so touchables, sea
 ctest --test-dir build --output-on-failure          # native unit tests (14 cases, 326 checks) + extensions_unit (5 suites, 82 tests)
 timeout 90 node tests/e2e_protocol.mjs               # host REST + WS protocol e2e (incl. token case)
 timeout 90 node tests/e2e_extensions.mjs             # extension runtime e2e (77 checks: spawn, proxy, kill, autostart, token, marketplace read + sandbox write pipeline, inventory Received Items write-back)
-timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five actions + extension panel + mobile, host & standalone (fresh temp dirs per run)
+node tests/quality_unit.mjs                          # mobile DPR / DRS / draw-distance policy unit tests
+timeout 460 python3 tests/browser_e2e.py --mode both # headless Chromium: five actions + extension panel + Pocket Mode + mobile quality, host & standalone (fresh temp dirs per run)
 ```
 
 - Native: JSON, RFC6455, PNG filters, visibility policy, pack load, GLB bounds + interactions validation, PlayerWorld walk/jump/fly + sit/stand/auto-stand, ModuleManager manifest validation / core lock / real sidecar spawn→health→kill→respawn→crash→shutdown lifecycle + `WV_EXT_DATA_DIR` injection.
-- Extension unit tests (`python3 tests/run_extension_tests.py`, also ctest `extensions_unit`): `_sdk/wv_ext.py` (WAL/NORMAL/busy_timeout, router, errors — 3); `inventory` (SL permissions `LLPermissions::fix`, enums, seed, tree/folders/items/search/worn — 19); `social` (LLRelationship rights, groups, IM sessions — 12); `media` (LLMediaEntry fields, playback clock across restarts — 11); `marketplace` (order state machine, Direct Delivery records, sandbox/live schema guards, sandbox wallet + place/deliver/cancel write flow — 29).
+- Extension unit tests (`python3 tests/run_extension_tests.py`, also ctest `extensions_unit`): `_sdk/wv_ext.py` (WAL/NORMAL/busy_timeout, router, errors — 3); `inventory` (SL permissions `LLPermissions::fix`, enums, seed, tree/folders/items/search/worn, Received Items `receive_item` — 22); `social` (LLRelationship rights, groups, IM sessions — 12); `media` (LLMediaEntry fields, playback clock across restarts — 11); `marketplace` (order state machine, Direct Delivery records, sandbox/live schema guards, sandbox wallet + place/deliver/cancel write flow, inventory write-back + fallback + 0.3.x migration — 34).
 - Protocol e2e: REST fields, hello/welcome payloads, chat (rate-limit/empty/bad type), touch (reach/ray/nothing), sit/stand/unknown seat, pay (bad amount / not payable / insufficient funds / balance chain 1000→990→510→10), token 401/200/WS.
 - Extension e2e (`tests/e2e_extensions.mjs`): 7 locked core modules + 4 optional extensions; `autostart` social process alive; core disable → 400; enable inventory → PID alive → `/ext` proxy works (query forwarded, direct port rejects missing/wrong token with 401, token never leaked by API); disable → PID dead (ESRCH), proxy 503, `lastPid/lastSignal` recorded; respawn gets a new PID; restart swaps PID; host SIGTERM kills all sidecars; `--token` host protects `/api/extensions`, POST and `/ext/*`; the marketplace sidecar answers `/summary`, filtered `/listings`, `/orders` (paidAt/deliveredAt/paymentRef) and `/deliveries` (Received Items), and its sandbox write API works through `POST /ext/marketplace/orders` (L$5000 wallet → L$180 order delivered → L$4820; `402 insufficient_funds`; `live` → `400 live_mode_unavailable`; cancel delivered → `409`) while `POST /api/scene` stays `405`.
-- Browser e2e (`tests/browser_e2e.py`): in **both** host and standalone modes (standalone asserts the WASM core badge is active): connect, walk, touch, sit/stand, chat, pay (preset L$10 → 990 L$, thank-you line), over-limit rejection + Esc, extension panel (badge `1/4` → toggle inventory ON → card `运行中 · PID n · port` + summary, process alive by `os.kill(pid,0)` → toggle OFF → `已关闭 · 原 PID n 已终止（SIGTERM）`, process gone → badge back to `1/4`; standalone shows the "needs C++ Host" notice), mobile layout with the five action buttons. Screenshots in `docs/screenshots/`: `player-host*.png`, `player-standalone*.png`, `player-mobile.png`.
+- Pocket Mode & quality unit (`node tests/quality_unit.mjs`): desktop DPR cap 2; mobile cap 1.5 (low-end 1.25) + draw distance 96/64 m + DRS enabled; `DprController` triggers at ≥ 0.8 rad/s → ×0.65, restores after 500 ms calm with hysteresis, tolerates NaN; `shortestAngle` wrap.
+- Browser e2e (`tests/browser_e2e.py`, 90 checks, 0 fail): in **both** host and standalone modes (standalone asserts the WASM core badge is active): connect, walk, touch, sit/stand, chat, pay (preset L$10 → 990 L$, thank-you line), over-limit rejection + Esc, extension panel (badge `1/4` → toggle inventory ON → card `运行中 · PID n · port` + summary, process alive by `os.kill(pid,0)` → toggle OFF → `已关闭 · 原 PID n 已终止（SIGTERM）`, process gone → badge back to `1/4`; standalone shows the "needs C++ Host" notice; host mode also covers the marketplace mini shop: buy L$180 → wallet L$4820 → deliver seed order → `已投递 / 库存已同步`), **Pocket Mode** (`H` / `#btnPocket` → overlay, `window.__wvDebug.frames()` freezes, `#badgeNet` stays 已连接, resume button restarts frames within a moment), mobile 390×844 @3x DPR page (touch buttons, DPR capped ≤1.5, draw distance tier 96/64 m, Pocket Mode stops/resumes rendering), no console errors. Screenshots in `docs/screenshots/`: `player-host*.png`, `player-standalone*.png`, `player-host-pocket.png`, `player-mobile.png`, `player-mobile-pocket.png`.
 
 ## Screenshots
 
@@ -164,7 +166,10 @@ timeout 420 python3 tests/browser_e2e.py --mode both # headless Chromium: five a
 | `docs/screenshots/player-host-extensions.png` | extension manager panel: 7 locked core modules + inventory toggled ON (`运行中 · PID · 摘要`) |
 | `docs/screenshots/player-host-extensions-off.png` | inventory toggled OFF: `已关闭 · 原 PID n 已终止（SIGTERM · 退出码 143）` |
 | `docs/screenshots/player-standalone-extensions.png` | standalone mode: extensions need the C++ Host, core modules still listed |
+| `docs/screenshots/player-host-marketplace.png` | marketplace card with embedded sandbox shop (wallet L$4820, 5 listings, recent orders 已投递/库存已同步) |
+| `docs/screenshots/player-host-pocket.png` | Pocket Mode overlay (3D rendering paused, connection/chat kept alive) |
 | `docs/screenshots/player-mobile.png` | 390×844 phone viewport with joystick + Touch/Sit/Pay/Chat/Jump |
+| `docs/screenshots/player-mobile-pocket.png` | mobile Pocket Mode overlay |
 
 ## Scope & honest limitations
 

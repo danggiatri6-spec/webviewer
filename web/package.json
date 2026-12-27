@@ -1,0 +1,5 @@
+{
+  "name": "webviewer-web",
+  "private": true,
+  "type": "module"
+}

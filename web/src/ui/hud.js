@@ -29,6 +29,12 @@ export class Hud {
     this.fatalEl = this.$('fatal');
     this.fatalText = this.$('fatalText');
     this.extCount = this.$('extCount');
+    this.btnPocket = this.$('btnPocket');
+    this.pocketLabel = this.$('pocketLabel');
+    this.pocketState = this.$('pocketState');
+    this.pocketOverlay = this.$('pocketOverlay');
+    this.pocketInfo = this.$('pocketInfo');
+    this.pocketResume = this.$('pocketResume');
     this._toastTimer = null;
     this._lastToast = '';
     this._hint = '';
@@ -143,6 +149,18 @@ export class Hud {
 
   setFps(fps) {
     this.fps.textContent = `${fps} fps`;
+  }
+
+  setPocket(active, auto = false) {
+    document.body.classList.toggle('pocket-mode', !!active);
+    this.pocketOverlay?.classList.toggle('hidden', !active);
+    this.btnPocket?.classList.toggle('active', !!active);
+    if (this.pocketState) this.pocketState.textContent = active ? (auto ? '自动' : '省电中') : 'GPU 0';
+    if (this.pocketLabel) this.pocketLabel.textContent = active ? '恢复画面' : '挂机模式';
+  }
+
+  setPocketInfo(text) {
+    if (this.pocketInfo) this.pocketInfo.textContent = text || '—';
   }
 
   setState(state) {

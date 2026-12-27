@@ -149,6 +149,37 @@ async def exercise_player(page, shot_prefix: str, shot_dir: Path, mode: str, che
           await page.is_hidden("#payModal") and "990 L$" in (await page.text_content("#hudWallet")))
 
     await exercise_extensions(page, mode, shot_dir, shot_prefix, check)
+
+    # ---- Pocket Mode (#4): stop 3D rendering, keep connection/chat alive ----
+    await page.evaluate("document.getElementById('view').focus?.()")
+    frames0 = await page.evaluate("window.__wvDebug.frames()")
+    check(f"[{mode}] render loop is running before Pocket Mode", frames0 > 0, f"{frames0} frames")
+    await page.keyboard.press("h")
+    await page.wait_for_selector("#pocketOverlay:not(.hidden)", timeout=5000)
+    pocket_state = (await page.text_content("#pocketState")).strip()
+    pocket_label = (await page.text_content("#pocketLabel")).strip()
+    check(f"[{mode}] H enters Pocket Mode (overlay + HUD state)", pocket_state == "省电中" and pocket_label == "恢复画面",
+          f"{pocket_label} / {pocket_state}")
+    await page.wait_for_timeout(250)
+    f1 = await page.evaluate("window.__wvDebug.frames()")
+    await page.wait_for_timeout(650)
+    f2 = await page.evaluate("window.__wvDebug.frames()")
+    check(f"[{mode}] Pocket Mode stops the render loop (GPU idle, frames frozen)", f2 == f1, f"{f1} -> {f2}")
+    net_text = (await page.text_content("#badgeNet")).strip()
+    pocket_info = (await page.text_content("#pocketInfo")).strip()
+    check(f"[{mode}] Pocket Mode keeps the connection alive and updates info",
+          "已连接" in net_text and "连接保持" in pocket_info and await page.is_hidden("#reconnect"),
+          f"{net_text} | {pocket_info[:40]}")
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-pocket.png"))
+    await page.click("#pocketResume")
+    await page.wait_for_function("document.getElementById('pocketOverlay').classList.contains('hidden')", timeout=5000)
+    await page.wait_for_function(f"window.__wvDebug.frames() > {f2}", timeout=5000)
+    check(f"[{mode}] tapping resume restarts 3D rendering within a moment",
+          (await page.evaluate("window.__wvDebug.pocket()")) is False and
+          (await page.text_content("#pocketLabel")).strip() == "挂机模式")
+    await page.wait_for_timeout(700)
+    fps_text = (await page.text_content("#hudFps")).strip()
+    check(f"[{mode}] FPS HUD resumes after Pocket Mode", fps_text.endswith("fps") and not fps_text.startswith("0 "), fps_text)
     await page.screenshot(path=str(shot_dir / f"{shot_prefix}.png"))
 
 
@@ -345,7 +376,8 @@ async def run(args) -> int:
 
             # Mobile layout smoke (touch buttons incl. five-feature controls).
             mobile_mode = modes[-1]
-            mobile = await browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+            mobile = await browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True,
+                                            device_scale_factor=3)
             await mobile.goto(urls[mobile_mode], wait_until="load")
             await mobile.wait_for_selector("#hud:not(.hidden)", timeout=40000)
             await mobile.wait_for_timeout(700)
@@ -353,6 +385,30 @@ async def run(args) -> int:
             for bid in ("btnTouch", "btnSit", "btnPay", "btnChat", "btnJump"):
                 check(f"[{mobile_mode}] mobile button {bid} visible", await mobile.is_visible(f"#{bid}"))
             check(f"[{mobile_mode}] mobile hint mentions sit", "坐下" in (await mobile.text_content("#hint")))
+            # Mobile render quality policy: 3x device DPR is capped (1.5 or 1.25 low-end),
+            # draw distance 96m/64m; desktop page previously kept DPR<=2.
+            mq = await mobile.evaluate("window.__wvDebug.quality()")
+            check(f"[{mobile_mode}] mobile DPR capped at <=1.5 on a 3x screen",
+                  mq["mobile"] is True and 1.0 <= mq["baseDpr"] <= 1.5 and abs(mq["pixelRatio"] - mq["baseDpr"]) < 1e-6,
+                  str(mq))
+            check(f"[{mobile_mode}] mobile draw distance tier applied (96m standard / 64m low-end) + DRS enabled",
+                  mq["drawDistance"] in (64, 96) and mq["drsEnabled"] is True and mq["shadowMap"] == 1024, str(mq))
+            body_quality = await mobile.evaluate("document.body.dataset.quality")
+            check(f"[{mobile_mode}] body quality tag reflects mobile tier", body_quality in ("mobile", "mobile-low"), body_quality)
+            # Pocket Mode on touch UI
+            mf0 = await mobile.evaluate("window.__wvDebug.frames()")
+            await mobile.click("#btnPocket")
+            await mobile.wait_for_selector("#pocketOverlay:not(.hidden)", timeout=5000)
+            await mobile.wait_for_timeout(250)
+            mf1 = await mobile.evaluate("window.__wvDebug.frames()")
+            await mobile.wait_for_timeout(600)
+            mf2 = await mobile.evaluate("window.__wvDebug.frames()")
+            check(f"[{mobile_mode}] mobile Pocket Mode stops 3D rendering", mf1 > 0 and mf2 == mf1, f"{mf1} -> {mf2}")
+            await mobile.screenshot(path=str(shot_dir / "player-mobile-pocket.png"))
+            await mobile.tap("#pocketResume")
+            await mobile.wait_for_function(f"window.__wvDebug.frames() > {mf2}", timeout=5000)
+            check(f"[{mobile_mode}] mobile tap resumes rendering", (await mobile.evaluate("window.__wvDebug.pocket()")) is False)
+            await mobile.wait_for_timeout(300)
             await mobile.screenshot(path=str(shot_dir / "player-mobile.png"))
             await mobile.close()
 
