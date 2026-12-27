@@ -1,0 +1,576 @@
+// Native unit tests for the webviewer host core (no test framework; each
+// TEST(name) registers a function, main runs all and reports failures).
+
+#include "webviewer/heightmap.h"
+#include "webviewer/json.h"
+#include "webviewer/player_world.h"
+#include "webviewer/scene.h"
+#include "webviewer/ws.h"
+
+#include "local_scene_pack.h"
+#include "visibility_policy.h"
+
+#include <zlib.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+const char* g_current = "";
+
+#define CHECK(cond)                                                                  \
+    do {                                                                             \
+        ++g_checks;                                                                  \
+        if (!(cond)) {                                                               \
+            ++g_failures;                                                            \
+            std::fprintf(stderr, "  FAIL %s:%d [%s] %s\n", __FILE__, __LINE__, g_current, #cond); \
+        }                                                                            \
+    } while (0)
+
+#define CHECK_NEAR(a, b, eps) CHECK(std::fabs(static_cast<double>(a) - static_cast<double>(b)) <= (eps))
+
+struct TestCase {
+    const char* name;
+    std::function<void()> fn;
+};
+std::vector<TestCase>& registry()
+{
+    static std::vector<TestCase> r;
+    return r;
+}
+struct Registrar {
+    Registrar(const char* name, std::function<void()> fn) { registry().push_back({name, std::move(fn)}); }
+};
+#define TEST(name)                                  \
+    static void test_##name();                      \
+    static Registrar reg_##name(#name, test_##name); \
+    static void test_##name()
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+std::string testPng(uint32_t w, uint32_t h, int colorType, const std::vector<uint8_t>& pixels, int filterType)
+{
+    const uint32_t channels = colorType == 0 ? 1 : colorType == 2 ? 3 : 4;
+    const size_t stride = static_cast<size_t>(w) * channels;
+    std::vector<uint8_t> raw;
+    std::vector<uint8_t> prev(stride, 0);
+    for (uint32_t y = 0; y < h; ++y) {
+        raw.push_back(static_cast<uint8_t>(filterType));
+        for (size_t x = 0; x < stride; ++x) {
+            const uint8_t cur = pixels[static_cast<size_t>(y) * stride + x];
+            uint8_t enc = cur;
+            if (filterType == 1) { // Sub
+                const int a = x >= channels ? pixels[static_cast<size_t>(y) * stride + x - channels] : 0;
+                enc = static_cast<uint8_t>(cur - a);
+            } else if (filterType == 2) { // Up
+                enc = static_cast<uint8_t>(cur - prev[x]);
+            }
+            raw.push_back(enc);
+        }
+        std::memcpy(prev.data(), pixels.data() + static_cast<size_t>(y) * stride, stride);
+    }
+    uLongf clen = compressBound(static_cast<uLong>(raw.size()));
+    std::vector<uint8_t> comp(clen);
+    compress2(comp.data(), &clen, raw.data(), static_cast<uLong>(raw.size()), 6);
+    comp.resize(clen);
+
+    auto be32 = [](uint32_t v) {
+        return std::string{static_cast<char>((v >> 24) & 0xFF), static_cast<char>((v >> 16) & 0xFF),
+                           static_cast<char>((v >> 8) & 0xFF), static_cast<char>(v & 0xFF)};
+    };
+    auto chunk = [&](const char* tag, const std::string& data) {
+        const std::string body = std::string(tag) + data;
+        return be32(static_cast<uint32_t>(data.size())) + body + be32(static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(body.data()), static_cast<uInt>(body.size()))));
+    };
+    std::string out = "\x89PNG\r\n\x1a\n";
+    std::string ihdr = be32(w) + be32(h);
+    ihdr.push_back(8);
+    ihdr.push_back(static_cast<char>(colorType));
+    ihdr += std::string("\x00\x00\x00", 3);
+    out += chunk("IHDR", ihdr);
+    out += chunk("IDAT", std::string(comp.begin(), comp.end()));
+    out += chunk("IEND", "");
+    return out;
+}
+
+std::vector<uint8_t> toBytes(const std::string& s)
+{
+    return std::vector<uint8_t>(s.begin(), s.end());
+}
+
+fs::path makeTempDir(const std::string& tag)
+{
+    const fs::path dir = fs::temp_directory_path() / ("webviewer_test_" + tag);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+const fs::path kRepoRoot = fs::path(WEBVIEWER_SOURCE_DIR);
+
+// Build a small footprint-only v2 pack (no terrain, flat ground at z=0) with
+// explicit layer bounds and a footprint polygon [[0,0],[20,0],[20,20],[0,20]].
+fs::path writeFootprintPack(const fs::path& dir)
+{
+    using namespace wv;
+    const std::vector<uint8_t> sky_png = toBytes(testPng(4, 2, 0, std::vector<uint8_t>(8, 128), 0));
+    const std::string manifest = R"({
+      "format": "inrealm-scene-pack", "formatVersion": 2,
+      "scene": {"id": "scene_footprint", "title": "Footprint Only"},
+      "content": {"environment": {"type": "equirectangular", "image": "assets/environment/sky.png"}},
+      "min_z": -5, "max_z": 20,
+      "footprint_xy": [[0, 0], [20, 0], [20, 20], [0, 20]]
+    })";
+    std::vector<hybridworld::inrealm::local_pack::LocalPackFile> files;
+    files.push_back({"assets/environment/sky.png", sky_png});
+    const fs::path out = dir / "footprint.inrealm";
+    std::string err;
+    if (!hybridworld::inrealm::local_pack::writePackFile(out.string(), manifest, files, err)) {
+        std::fprintf(stderr, "writePackFile failed: %s\n", err.c_str());
+        return fs::path();
+    }
+    return out;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// JSON
+// ---------------------------------------------------------------------------
+
+TEST(json_roundtrip_and_errors)
+{
+    using namespace wv;
+    json::Value v;
+    std::string err;
+    CHECK(json::parse(R"({"type":"input","move":[1,-0.5],"run":true,"look":[0.1,0],"nested":{"s":"a\"b\u00e9\n"}})", v, err));
+    CHECK(v.find("type")->text() == "input");
+    CHECK(v.find("move")->array.size() == 2);
+    CHECK_NEAR(v.find("move")->array[1].number, -0.5, 1e-12);
+    CHECK(v.find("run")->flag() == true);
+    const std::string dumped = v.dump();
+    json::Value again;
+    CHECK(json::parse(dumped, again, err));
+    CHECK(again.dump() == dumped);
+    CHECK(again.find("nested")->find("s")->text() == "a\"b\xC3\xA9\n");
+
+    CHECK(!json::parse("{\"a\":1,}", v, err));
+    CHECK(!json::parse("{\"a\":1} extra", v, err));
+    CHECK(!json::parse("{\"a\":1,\"a\":2}", v, err));
+    CHECK(!json::parse("[1,2", v, err));
+    CHECK(!json::parse("\"\\ud800\"", v, err));
+    CHECK(!json::parse("NaN", v, err));
+    CHECK(json::parse("-12.5e2", v, err));
+    CHECK_NEAR(v.number, -1250.0, 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket primitives
+// ---------------------------------------------------------------------------
+
+TEST(ws_accept_key_rfc6455_vector)
+{
+    CHECK(wv::ws::acceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    CHECK(wv::ws::base64Encode("f") == "Zg==");
+    CHECK(wv::ws::base64Encode("fo") == "Zm8=");
+    CHECK(wv::ws::base64Encode("foo") == "Zm9v");
+    CHECK(wv::ws::sha1Raw("abc").size() == 20);
+}
+
+TEST(ws_frame_codec)
+{
+    using namespace wv;
+    // Client -> server masked frame decode.
+    {
+        const std::string payload = R"({"type":"hello"})";
+        const std::string frame = ws::encodeClientFrame(ws::kOpText, payload, 0x12345678u);
+        std::vector<uint8_t> buf(frame.begin(), frame.end());
+        size_t off = 0;
+        ws::Frame f;
+        std::string err;
+        CHECK(ws::decodeFrame(buf, off, f, err) == ws::DecodeResult::Ok);
+        CHECK(f.opcode == ws::kOpText && f.fin && f.payload == payload);
+        CHECK(off == buf.size());
+    }
+    // Partial frame -> NeedMore.
+    {
+        const std::string frame = ws::encodeClientFrame(ws::kOpText, "hello", 1);
+        std::vector<uint8_t> buf(frame.begin(), frame.end() - 2);
+        size_t off = 0;
+        ws::Frame f;
+        std::string err;
+        CHECK(ws::decodeFrame(buf, off, f, err) == ws::DecodeResult::NeedMore);
+    }
+    // Unmasked client frame -> Error.
+    {
+        const std::string frame = ws::encodeFrame(ws::kOpText, "hello");
+        std::vector<uint8_t> buf(frame.begin(), frame.end());
+        size_t off = 0;
+        ws::Frame f;
+        std::string err;
+        CHECK(ws::decodeFrame(buf, off, f, err) == ws::DecodeResult::Error);
+    }
+    // 16-bit and 64-bit length encodings, both directions.
+    for (size_t len : {size_t(0), size_t(125), size_t(126), size_t(65535), size_t(70000)}) {
+        const std::string payload(len, 'x');
+        const std::string sframe = ws::encodeFrame(ws::kOpBinary, payload);
+        CHECK(sframe.size() == len + (len < 126 ? 2 : len <= 65535 ? 4 : 10));
+        const std::string cframe = ws::encodeClientFrame(ws::kOpBinary, payload, 0xDEADBEEFu);
+        std::vector<uint8_t> buf(cframe.begin(), cframe.end());
+        size_t off = 0;
+        ws::Frame f;
+        std::string err;
+        CHECK(ws::decodeFrame(buf, off, f, err) == ws::DecodeResult::Ok);
+        CHECK(f.payload == payload && off == buf.size());
+    }
+    // Control frame must not be fragmented or oversized.
+    {
+        std::string cframe = ws::encodeClientFrame(ws::kOpPing, "x", 1, false);
+        std::vector<uint8_t> buf(cframe.begin(), cframe.end());
+        size_t off = 0;
+        ws::Frame f;
+        std::string err;
+        CHECK(ws::decodeFrame(buf, off, f, err) == ws::DecodeResult::Error);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PNG heightmap decode
+// ---------------------------------------------------------------------------
+
+TEST(heightmap_png_decode_filters)
+{
+    using namespace wv;
+    // 3x2 RGB image (width 3, height 2); channels: R,G,B per pixel.
+    std::vector<uint8_t> rgb = {
+        10, 1, 1,  20, 2, 2,  30, 3, 3,
+        40, 4, 4,  50, 5, 5,  60, 6, 6,
+    };
+    for (int filter : {0, 1, 2}) {
+        const std::string png = testPng(3, 2, 2, rgb, filter);
+        uint32_t w = 0, h = 0;
+        std::vector<uint8_t> first;
+        std::string err;
+        CHECK(decodePngFirstChannel(toBytes(png), w, h, first, err));
+        CHECK(w == 3 && h == 2);
+        CHECK(first.size() == 6);
+        if (first.size() == 6) {
+            const uint8_t expect[6] = {10, 20, 30, 40, 50, 60};
+            for (int i = 0; i < 6; ++i) CHECK(first[i] == expect[i]);
+        }
+    }
+    // Grayscale heightmap -> normalized floats.
+    {
+        std::vector<uint8_t> gray = {0, 51, 102, 153, 204, 255};
+        const std::string png = testPng(3, 2, 0, gray, 1);
+        HeightField field;
+        std::string err;
+        CHECK(decodeHeightmapPng(toBytes(png), field, err));
+        CHECK(field.width == 3 && field.height == 2);
+        CHECK_NEAR(field.normalized[0], 0.0f, 1e-6);
+        CHECK_NEAR(field.normalized[3], 0.6f, 1e-6);
+        CHECK_NEAR(field.normalized[5], 1.0f, 1e-6);
+    }
+    // Corrupt / non-PNG rejected.
+    {
+        HeightField field;
+        std::string err;
+        CHECK(!decodeHeightmapPng(toBytes("not a png"), field, err));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified visibility policy
+// ---------------------------------------------------------------------------
+
+TEST(visibility_policy_concave_polygon)
+{
+    using namespace hybridworld::inrealm::visibility;
+    // L-shaped (concave) polygon.
+    std::vector<std::array<float, 2>> poly = {{0, 0}, {10, 0}, {10, 4}, {4, 4}, {4, 10}, {0, 10}, {0, 0}};
+    CHECK(sanitizePolygon(poly));
+    CHECK(poly.size() == 6);
+    CHECK(pointInPolygon(poly, 2, 8));
+    CHECK(pointInPolygon(poly, 8, 2));
+    CHECK(!pointInPolygon(poly, 8, 8)); // inside the notch
+    Layer layer;
+    layer.polygon_xy = poly;
+    layer.min_z = 0;
+    layer.max_z = 20;
+    CHECK(layerContainsPoint(layer, 2, 2, 5));
+    CHECK(!layerContainsPoint(layer, 2, 2, 25));
+    CHECK(!layerContainsPoint(layer, 8, 8, 5));
+    // Empty polygon = no XY restriction beyond the layer Z range.
+    Layer open;
+    open.min_z = -1;
+    open.max_z = 1;
+    CHECK(layerContainsPoint(open, 999, -999, 0));
+    CHECK(!layerContainsPoint(open, 0, 0, 2));
+    std::vector<std::array<float, 2>> bad = {{0, 0}, {1, 1}};
+    CHECK(!sanitizePolygon(bad));
+    CHECK(!pointInPolygon(bad, 0.5f, 0.5f));
+}
+
+// ---------------------------------------------------------------------------
+// Scene Pack loading (demo pack + synthetic footprint pack)
+// ---------------------------------------------------------------------------
+
+TEST(scene_pack_demo_loads_and_derives_layer)
+{
+    using namespace wv;
+    const fs::path pack = kRepoRoot / "demo" / "coastal-demo.inrealm";
+    CHECK(fs::exists(pack));
+    const fs::path lib = makeTempDir("demo_lib");
+    SceneRuntime scene;
+    std::string err;
+    CHECK(scene.loadPack(pack.string(), lib.string(), err, nullptr));
+    CHECK(err.empty());
+    CHECK(scene.formatVersion() == 2);
+    CHECK(scene.sceneId() == "scene_webviewer_coast");
+    CHECK(scene.hasTerrain());
+    CHECK(scene.gridWidth() == 129 && scene.gridHeight() == 129);
+    CHECK(scene.heights().size() == 129u * 129u);
+    CHECK_NEAR(scene.terrainSizeX(), 256.0f, 1e-4);
+    CHECK_NEAR(scene.heightMin(), -4.0f, 1e-4);
+    CHECK(scene.water().present);
+    CHECK(scene.models().size() == 5); // lighthouse, dock, 3 trees
+    CHECK(scene.layers().size() == 1);
+    // Layer Z range derived from terrain (anchor 0 + heightRange + skirt) and water pad.
+    CHECK_NEAR(scene.layers()[0].min_z, -12.0f, 1e-4); // -4 - 8 skirt
+    CHECK_NEAR(scene.layers()[0].max_z, 28.0f, 1e-4);
+    CHECK(scene.layers()[0].polygon_xy.empty());
+    // Terrain height sampling: summit area, shoreline and out-of-bounds clamp.
+    const float z_center = scene.groundZAt(0.0f, 0.0f);
+    CHECK(z_center > 20.0f && z_center < 28.0f);
+    CHECK_NEAR(scene.groundZAt(-128.0f, -128.0f), scene.groundZAt(-127.0f, -127.0f), 0.5f);
+    CHECK(scene.groundZAt(-128, -128) < 0.0f);
+    // Visibility policy: ground point at centre is visible; far outside is not.
+    CHECK(scene.pointVisible(0, 0, z_center));
+    CHECK(!scene.pointVisible(500, 0, z_center));
+    CHECK(!scene.pointVisible(0, 0, 100.0f));
+    // Asset lookup.
+    hybridworld::inrealm::local_pack::LocalSceneAsset a;
+    CHECK(scene.findAsset("assets/models/lighthouse.glb", a));
+    CHECK(!scene.findAsset("assets/models/nope.glb", a));
+    CHECK(!scene.findAsset("../../etc/passwd", a));
+}
+
+TEST(scene_pack_rejects_corrupt_and_invalid_manifests)
+{
+    using namespace wv;
+    const fs::path dir = makeTempDir("bad_pack");
+    std::string err;
+    // Not a zip at all.
+    const fs::path junk = dir / "junk.inrealm";
+    {
+        std::FILE* f = std::fopen(junk.string().c_str(), "wb");
+        std::fputs("this is not a zip archive", f);
+        std::fclose(f);
+    }
+    {
+        SceneRuntime scene;
+        CHECK(!scene.loadPack(junk.string(), (dir / "lib").string(), err, nullptr));
+        CHECK(!err.empty());
+    }
+    // Manifest validation rules mirror the Viewer: malformed manifest rejected.
+    hybridworld::inrealm::local_pack::LocalScenePack parsed;
+    CHECK(!hybridworld::inrealm::local_pack::parseManifestJson("{}", parsed, err));
+    CHECK(!hybridworld::inrealm::local_pack::parseManifestJson(
+        R"({"format":"inrealm-scene-pack","formatVersion":3,"scene":{"id":"x","title":"y"}})", parsed, err));
+    // Path traversal in a pack is rejected by the shared validator.
+    const std::vector<std::string> evil_manifests = {
+        R"({"format":"inrealm-scene-pack","formatVersion":2,"scene":{"id":"x","title":"y"},
+            "content":{"environment":{"type":"equirectangular","image":"assets/environment/../../../x.png"}}})",
+        R"({"format":"inrealm-scene-pack","formatVersion":2,"scene":{"id":"x","title":"y"},
+            "terrain":{"heightmap":"terrain/../../evil.png"}})",
+    };
+    for (const auto& m : evil_manifests) {
+        CHECK(!hybridworld::inrealm::local_pack::parseManifestJson(m, parsed, err));
+    }
+}
+
+TEST(scene_pack_footprint_policy_confines_world)
+{
+    using namespace wv;
+    const fs::path dir = makeTempDir("footprint");
+    const fs::path pack = writeFootprintPack(dir);
+    CHECK(!pack.empty());
+    SceneRuntime scene;
+    std::string err;
+    CHECK(scene.loadPack(pack.string(), (dir / "lib").string(), err, nullptr));
+    CHECK(!scene.hasTerrain());
+    CHECK(scene.layers().size() == 1);
+    CHECK(scene.layers()[0].polygon_xy.size() == 4);
+    CHECK_NEAR(scene.layers()[0].min_z, -5.0f, 1e-5);
+    CHECK_NEAR(scene.layers()[0].max_z, 20.0f, 1e-5);
+    // Bounds come from the footprint polygon.
+    CHECK_NEAR(scene.minX(), 0.0f, 1e-5);
+    CHECK_NEAR(scene.maxX(), 20.0f, 1e-5);
+    CHECK_NEAR(scene.minY(), 0.0f, 1e-5);
+    CHECK_NEAR(scene.maxY(), 20.0f, 1e-5);
+    // Flat ground at anchor Z without terrain.
+    CHECK_NEAR(scene.groundZAt(10, 10), 0.0f, 1e-6);
+    CHECK(scene.pointVisible(10, 10, 0));
+    CHECK(!scene.pointVisible(25, 10, 0));
+    CHECK(!scene.pointVisible(10, 10, 25));
+}
+
+// ---------------------------------------------------------------------------
+// PlayerWorld: authoritative movement rules
+// ---------------------------------------------------------------------------
+
+TEST(player_world_walk_jump_fly_and_bounds)
+{
+    using namespace wv;
+    const fs::path lib = makeTempDir("world_lib");
+    SceneRuntime scene;
+    std::string err;
+    CHECK(scene.loadPack((kRepoRoot / "demo" / "coastal-demo.inrealm").string(), lib.string(), err, nullptr));
+    PlayerWorld world;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK(world.init(scene, nan, nan, 0.0f, err));
+    const PlayerState s0 = world.state();
+    CHECK_NEAR(s0.x, 0.0f, 1e-4);
+    CHECK_NEAR(s0.y, 0.0f, 1e-4);
+    CHECK_NEAR(s0.z, scene.groundZAt(0, 0), 1e-4);
+    CHECK(s0.on_ground && !s0.flying);
+
+    // Walk forward (+X at yaw 0) for 1 second: 30 ticks at 3 m/s → ~3 m, terrain-following Z.
+    PlayerInput in;
+    in.move_forward = 1.0f;
+    world.queueInput(in);
+    for (int i = 0; i < 30; ++i) world.step(1.0f / 30.0f);
+    PlayerState s1 = world.state();
+    CHECK(s1.x > 2.7f && s1.x < 3.2f);
+    CHECK_NEAR(s1.y, 0.0f, 1e-4);
+    CHECK_NEAR(s1.z, scene.groundZAt(s1.x, s1.y), 1e-3);
+    CHECK(s1.on_ground);
+
+    // Run is faster than walk.
+    PlayerInput run;
+    run.move_forward = 1.0f;
+    run.run = true;
+    world.queueInput(run);
+    const float x_before = world.state().x;
+    for (int i = 0; i < 15; ++i) world.step(1.0f / 30.0f);
+    CHECK(world.state().x - x_before > 2.6f); // 0.5 s * 6 m/s = 3 m
+
+    // Stop: clearInput releases continuous movement.
+    world.clearInput();
+    const float x_stop = world.state().x;
+    for (int i = 0; i < 10; ++i) world.step(1.0f / 30.0f);
+    CHECK_NEAR(world.state().x, x_stop, 1e-5);
+
+    // Look: yaw integrates, pitch clamps.
+    PlayerInput look;
+    look.look_dyaw = 0.5f;
+    look.look_dpitch = 100.0f;
+    world.queueInput(look);
+    world.step(1.0f / 30.0f);
+    CHECK_NEAR(world.state().yaw, 0.5f, 1e-4);
+    CHECK_NEAR(world.state().pitch, 1.45f, 1e-4);
+
+    // Jump: leaves ground, apex ~1.27 m, lands back on the ground.
+    PlayerInput jump;
+    jump.jump = true;
+    world.queueInput(jump);
+    const float ground_z = world.state().z;
+    float apex = ground_z;
+    world.step(1.0f / 30.0f);
+    CHECK(!world.state().on_ground);
+    for (int i = 0; i < 60; ++i) {
+        world.step(1.0f / 30.0f);
+        apex = std::max(apex, world.state().z);
+    }
+    CHECK(apex > ground_z + 1.0f && apex < ground_z + 1.6f);
+    CHECK(world.state().on_ground);
+    CHECK_NEAR(world.state().z, ground_z, 1e-3);
+
+    // Fly: toggle on, ascend clamps at the layer ceiling (28 m), descend clamps at ground.
+    PlayerInput fly;
+    fly.toggle_fly = true;
+    world.queueInput(fly);
+    world.step(1.0f / 30.0f);
+    CHECK(world.state().flying);
+    PlayerInput up;
+    up.vertical = 1.0f;
+    world.queueInput(up);
+    for (int i = 0; i < 120; ++i) world.step(1.0f / 30.0f);
+    CHECK_NEAR(world.state().z, world.ceilingZ(), 1e-3);
+    CHECK_NEAR(world.ceilingZ(), 28.0f, 1e-3);
+    // Flying cannot leave the layer bounds horizontally either.
+    PlayerInput sideways;
+    sideways.move_strafe = 1.0f;
+    sideways.run = true;
+    world.queueInput(sideways);
+    for (int i = 0; i < 200; ++i) world.step(1.0f / 30.0f);
+    CHECK(scene.pointVisible(world.state().x, world.state().y, world.state().z));
+    // Back to ground.
+    PlayerInput down;
+    down.vertical = -1.0f;
+    world.queueInput(down);
+    for (int i = 0; i < 300; ++i) world.step(1.0f / 30.0f);
+    CHECK_NEAR(world.state().z, scene.groundZAt(world.state().x, world.state().y), 1e-3);
+    PlayerInput land;
+    land.toggle_fly = true;
+    world.queueInput(land);
+    world.step(1.0f / 30.0f);
+    CHECK(!world.state().flying);
+    CHECK(world.state().on_ground);
+}
+
+TEST(player_world_footprint_polygon_blocks_exit)
+{
+    using namespace wv;
+    const fs::path dir = makeTempDir("world_footprint");
+    const fs::path pack = writeFootprintPack(dir);
+    CHECK(!pack.empty());
+    SceneRuntime scene;
+    std::string err;
+    CHECK(scene.loadPack(pack.string(), (dir / "lib").string(), err, nullptr));
+    PlayerWorld world;
+    // Explicit spawn near the east edge (x=20), facing +X → walking must stop at the polygon edge.
+    CHECK(world.init(scene, 19.2f, 10.0f, 0.0f, err));
+    PlayerInput in;
+    in.move_forward = 1.0f;
+    in.run = true;
+    world.queueInput(in);
+    for (int i = 0; i < 90; ++i) world.step(1.0f / 30.0f);
+    const PlayerState s = world.state();
+    CHECK(s.x <= 20.0f);
+    CHECK(s.x >= 19.5f);
+    // Spawn outside the layer polygon is rejected (fail-closed).
+    PlayerWorld bad;
+    CHECK(!bad.init(scene, 25.0f, 10.0f, 0.0f, err));
+    // Explicit spawn inside is accepted.
+    PlayerWorld ok;
+    CHECK(ok.init(scene, 10.0f, 10.0f, 0.0f, err));
+    CHECK_NEAR(ok.state().z, 0.0f, 1e-6);
+}
+
+int main()
+{
+    std::printf("webviewer_tests: %zu test cases\n", registry().size());
+    for (const auto& t : registry()) {
+        g_current = t.name;
+        const int before = g_failures;
+        t.fn();
+        std::printf("%s %s\n", g_failures == before ? "[PASS]" : "[FAIL]", t.name);
+    }
+    std::printf("%d checks, %d failures\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
