@@ -105,3 +105,10 @@ webviewer 前端（现有 three.js 渲染 + WASM PlayerWorld 交互规则）
 - 未用真实 SL 账号实测登录端点（无凭证）；建议先做一个命令行小工具验证：`login_to_simulator` 请求格式 → 响应字段 → `mfa_challenge` / `tos` 分支。
 - 区域 UDP 在服务端跑通需要把 `llmessage` + 最小 `llviewerregion` 状态机抽出做独立进程（或 WASM-in-Node），这是路线 B 工程量的主要部分。
 - 短期仍建议走路线 A：PC/云主机上的原生 `sl-hybrid-viewer` 完成 SL 登录，Web 只连它的串流主机（已有 `--bind 0.0.0.0` + token）。
+## 8. 已落地（阶段 1）：`gateway/` 登录代理
+
+- `gateway/llsd.py`：LLSD XML 编解码（stdlib）。
+- `gateway/sl_login.py`：按 `constructAuthParams` 组 `login_to_simulator` LLSD 请求，支持重定向跟随、`tos` / `critical` / `update` / `mfa_challenge` / `key` 等分支，凭证不写日志。
+- `gateway/sl_login_gateway.py`：本地 HTTP 登录网关（`/health`、`/sl/login`、`/sl/logout`、`/sl/session/status`）；完整会话凭证仅存内存，浏览器只拿到 `webSession` 与公开字段。
+- `gateway/tests/test_sl_login.py`：12 个 mock 登录服务测试（成功、MFA 重试、TOS→critical 重试、重定向、密码错误、无效响应、参数校验、日志脱敏），全部通过。
+- 尚未用真实 SL 账号在线验证；尚未实现 Region UDP circuit / CAPS / 资产管线。登录成功只代表拿到会话凭证，还不能进入区域画面。
