@@ -362,3 +362,22 @@ body[data-role="spectate"] #hint, body[data-role="standby"] #hint,
 body[data-role="spectate"] #prompt, body[data-role="standby"] #prompt,
 body[data-role="spectate"] #crosshair, body[data-role="standby"] #crosshair { display: none !important; }
 body[data-role="spectate"] .hud-pocket-btn, body[data-role="standby"] .hud-pocket-btn { display: none; }
+
+/* AI copilot (read-only assistant card inside the extension panel) */
+.copilot-box { margin-top: 8px; padding: 9px 10px; border-radius: 10px; background: rgba(99, 179, 237, 0.07); border: 1px solid rgba(99, 179, 237, 0.28); }
+.copilot-note { font-size: 11px; color: #a9c7ee; margin-bottom: 7px; line-height: 1.45; }
+.copilot-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.copilot-btn { padding: 5px 11px; border-radius: 999px; border: 1px solid rgba(99, 179, 237, 0.45); background: rgba(16, 34, 48, 0.85); color: #cfe8ff; font-size: 11.5px; font-weight: 600; font-family: inherit; cursor: pointer; }
+.copilot-btn.primary { background: linear-gradient(135deg, #2b6cb0, #4299e1); color: #fff; border-color: transparent; }
+.copilot-btn:hover { filter: brightness(1.1); }
+.copilot-btn:disabled { opacity: 0.55; cursor: wait; }
+.copilot-intent { width: 100%; box-sizing: border-box; margin-bottom: 6px; padding: 6px 9px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(8, 14, 20, 0.65); color: var(--text); font-size: 11.5px; font-family: inherit; }
+.copilot-intent:focus { outline: 1px solid rgba(99, 179, 237, 0.6); }
+.copilot-output { font-size: 11.5px; color: #cbd8e4; line-height: 1.55; min-height: 16px; word-break: break-word; }
+.copilot-output.bad { color: #ffc4c4; }
+.copilot-meta { font-size: 10.5px; color: #9fb0c0; margin-bottom: 3px; }
+.copilot-line { color: #e6eef5; }
+.copilot-topics { color: #9ff0e7; margin-top: 2px; }
+.copilot-suggest { margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255, 255, 255, 0.1); }
+.copilot-reason { font-size: 10.5px; color: #9fb0c0; }
+.copilot-foot { margin-top: 5px; font-size: 10px; color: #7f93a6; }

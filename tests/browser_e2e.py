@@ -210,8 +210,8 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
         return
 
     # ---- host mode ----
-    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/4'", timeout=8000)
-    check("[host] HUD extension badge shows 1/4 running", True)
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/5'", timeout=8000)
+    check("[host] HUD extension badge shows 1/5 running", True)
     await page.keyboard.press("g")  # G opens the panel even while the pointer is locked
     await page.wait_for_selector("#extPanel:not(.hidden)", timeout=5000)
     await page.wait_for_selector('.ext-card[data-ext-id="inventory"]', timeout=5000)
@@ -219,7 +219,7 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
     check("[host] 7 core modules listed and locked (no toggle)", await page.locator(".ext-core-row").count() == 7 and
           await page.locator(".ext-core-row input").count() == 0 and
           "必需" in (await page.locator(".ext-core-row").first.text_content()))
-    check("[host] 4 optional extension cards", await page.locator(".ext-card").count() == 4)
+    check("[host] 5 optional extension cards", await page.locator(".ext-card").count() == 5)
     social_state = (await page.text_content('.ext-card[data-ext-id="social"] .ext-state')).strip()
     check("[host] autostart extension social is running", social_state == "运行中", social_state)
     await page.wait_for_function(
@@ -241,7 +241,7 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
     inv_detail = await page.text_content('.ext-card[data-ext-id="inventory"] .ext-detail')
     check("[host] toggle ON spawns inventory sidecar (PID alive)", pid_alive(inv_pid), f"pid {inv_pid} ({inv_pid_text})")
     check("[host] spawned sidecar summary via host proxy", "件物品" in inv_detail, inv_detail)
-    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '2/4'", timeout=5000)
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '2/5'", timeout=5000)
     await page.screenshot(path=str(shot_dir / f"{shot_prefix}-extensions.png"))
 
     # toggle OFF -> process group killed, PID gone, card records the killed PID
@@ -253,7 +253,7 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
     check("[host] toggle OFF shows 已关闭 + killed PID", inv_state_after == "已关闭" and f"原 PID {inv_pid} 已终止" in inv_detail_after,
           f"{inv_state_after} | {inv_detail_after}")
     check("[host] sidecar process is really dead after toggle OFF", not pid_alive(inv_pid), f"pid {inv_pid}")
-    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/4'", timeout=5000)
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/5'", timeout=5000)
     await page.screenshot(path=str(shot_dir / f"{shot_prefix}-extensions-off.png"))
 
     # ---- marketplace: toggle ON -> mini shop (listings, buy, deliver) ----
@@ -292,7 +292,42 @@ async def exercise_extensions(page, mode: str, shot_dir: Path, shot_prefix: str,
     await page.wait_for_selector('.ext-card[data-ext-id="marketplace"][data-state="stopped"]', timeout=9000)
     await page.wait_for_timeout(300)
     check("[host] toggling marketplace OFF really kills its sidecar", not pid_alive(mkt_pid), f"pid {mkt_pid}")
-    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/4'", timeout=5000)
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/5'", timeout=5000)
+
+    # ---- ai-copilot: read-only assistant (summarize recent chat / recommend nearby interactions) ----
+    await page.locator('.ext-card[data-ext-id="ai-copilot"] input[data-role="toggle"]').click()
+    await page.wait_for_selector('.ext-card[data-ext-id="ai-copilot"][data-state="running"]', timeout=9000)
+    copilot_pid_text = await page.text_content('.ext-card[data-ext-id="ai-copilot"] .ext-state-detail')
+    copilot_pid = int(copilot_pid_text.split("PID ")[1].split(" ")[0])
+    check("[host] toggle ON spawns ai-copilot sidecar (PID alive)", pid_alive(copilot_pid), f"pid {copilot_pid} ({copilot_pid_text})")
+    await page.wait_for_selector('[data-copilot="ai-copilot"]', timeout=9000)
+    await page.wait_for_function(
+        "document.querySelector('.ext-card[data-ext-id=\"ai-copilot\"] .ext-detail')?.textContent.includes('接口已连通')",
+        timeout=8000)
+    copilot_detail = await page.text_content('.ext-card[data-ext-id="ai-copilot"] .ext-detail')
+    check("[host] ai-copilot summary fetched through proxy (read-only)", "只读副驾" in copilot_detail, copilot_detail)
+    copilot_note = await page.text_content('.copilot-note')
+    check("[host] copilot card states it only analyzes and never executes", "只分析，不执行" in copilot_note, copilot_note[:50])
+    await page.locator('[data-copilot="summary"]').click()
+    await page.wait_for_function("document.querySelector('[data-copilot=\"output\"]')?.dataset.kind === 'chat_summary'", timeout=9000)
+    copilot_summary = (await page.text_content('[data-copilot="output"]')).strip()
+    check("[host] clicking 总结最近聊天 returns a chat summary with participants/topics",
+          "聊天摘要" in copilot_summary and "访客" in copilot_summary and "不执行" in copilot_summary,
+          copilot_summary[:110].replace("\n", " | "))
+    await page.locator('[data-copilot="intent"]').fill("想找个座位坐下")
+    await page.locator('[data-copilot="recommend"]').click()
+    await page.wait_for_function("document.querySelector('[data-copilot=\"output\"]')?.dataset.kind === 'interaction_recommend'", timeout=9000)
+    copilot_rec = (await page.text_content('[data-copilot="output"]')).strip()
+    sit_rows = await page.locator('[data-copilot="output"] [data-suggestion-action="sit"]').count()
+    check("[host] clicking 推荐附近交互 lists nearest suggestions with distance (intent 坐下 ranks seat)",
+          "交互推荐" in copilot_rec and " m" in copilot_rec and sit_rows >= 1 and "不执行" in copilot_rec,
+          copilot_rec[:130].replace("\n", " | "))
+    await page.screenshot(path=str(shot_dir / f"{shot_prefix}-copilot.png"))
+    await page.locator('.ext-card[data-ext-id="ai-copilot"] input[data-role="toggle"]').click()
+    await page.wait_for_selector('.ext-card[data-ext-id="ai-copilot"][data-state="stopped"]', timeout=9000)
+    await page.wait_for_timeout(300)
+    check("[host] toggling ai-copilot OFF really kills its sidecar", not pid_alive(copilot_pid), f"pid {copilot_pid}")
+    await page.wait_for_function("document.getElementById('extCount').textContent.trim() === '1/5'", timeout=5000)
 
     await page.click("#extClose")
     await page.wait_for_timeout(250)

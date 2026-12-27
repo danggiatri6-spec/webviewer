@@ -47,10 +47,11 @@ webviewer-host (C++)
 | ext `inventory` | 库存目录（0.3.0 对齐 SL 库存模型 + Received Items 收件箱收货） | `llinventory` / `llviewerinventory` / `llviewerinventoryfetch` | 可选，默认关闭 |
 | ext `social` | 好友与 IM 名录（0.2.0） | `llimview` / `llinstantmessage` / `llfloaterfriends` / `LLRelationship` | 可选，默认**自启** |
 | ext `media` | 音频与媒体流（0.2.0） | `llaudio` / `llprimitive/llmediaentry` / `LLStreamingAudio` | 可选，默认关闭 |
-| ext `marketplace` | 市场目录 + 订单 + Direct Delivery 写回库存（0.4.0） | `llfloatermarketplace` / `economy` / `direct_delivery` | 可选，默认关闭 |
+| ext `marketplace` | 市场目录 + 订单 + Direct Delivery 写回库存（0.4.0）· **本地沙盒演示/测试夹具，不是真实 SL Marketplace 对接方式** | `llfloatermarketplace` / `economy` / `direct_delivery` | 可选，默认关闭 |
+| ext `ai-copilot` | AI 只读副驾（0.1.0）：离线总结最近聊天、按 interactions 推荐最近座位/触碰/付款点；只分析不执行 | `llchatbar` / `llimview`（语义副驾，非 SL 原生模块） | 可选，默认关闭 |
 | 暂不做扩展 | 登录网关、Caps/UDP 区域连接、Creator 构建发布、Dullahan/CEF 媒体插件、完整延迟渲染 | — | 仍属后端/原生路线或砍掉 |
 
-> 这 4 个扩展是**本地数据面侧车**（Python 标准库，无第三方依赖；除 marketplace 的沙盒下单/扣款/投递写接口、inventory 的收件箱收货接口（`receive_item`，供 marketplace 写回）外均为只读），0.2.0 起全部重构在共享 SDK `extensions/_sdk/wv_ext.py` + 每模块 `wv_<id>` 包 + 独立 SQLite 之上（见 §11）。真实接入 SL 时，把登录后的 session 交给对应扩展进程（或后端 BFF）即可替换数据来源，接口与启停语义不变。
+> 这 5 个扩展是**本地数据面侧车**（Python 标准库，无第三方依赖；除 marketplace 的沙盒下单/扣款/投递写接口、inventory 的收件箱收货接口（`receive_item`，供 marketplace 写回）外均为只读；`ai-copilot` 仅有本地审计 SQLite，对 SL 世界/钱包/库存完全只读，POST 只传上下文、无执行入口），全部在共享 SDK `extensions/_sdk/wv_ext.py` + 独立 SQLite 之上（见 §11）。真实接入 SL 时，把登录后的 session 交给对应扩展进程（或后端 BFF）即可替换数据来源，接口与启停语义不变；真实 SL Marketplace 本质是网页商城（`marketplace.secondlife.com`），不是客户端协议模块，将来用浏览器/内嵌 WebView 打开即可，购买后由 Linden 后端 Direct Delivery 进 `Received Items`，由库存同步展示——当前 `marketplace` 扩展只是本地沙盒订单+写回演示，冻结不再扩展。
 
 ## 3. 扩展目录与 `manifest.json`
 
@@ -173,7 +174,8 @@ extensions/
 | `inventory` | `/tree` · `/folders/<id\|名称>` · `/items?folder=&q=&type=&assetType=&worn=&limit=&offset=` · `/items/<id>` · `/search?q=` · `/worn`（含 `Received Items` 收件箱，folderType inbox / code 50） |
 | `social` | `/friends?online=&q=` · `/friends/<id>` · `/groups?q=` · `/groups/<id>` · `/ims?kind=&unread=` · `/ims/<id>` |
 | `media` | `/streams?kind=&parcel=&q=` · `/streams/<id>` · `/now-playing` |
-| `marketplace` | GET `/listings?q=&minPrice=&maxPrice=&category=&status=&sort=` · `/listings/<id>` · `/orders?status=&mode=&listingId=&buyer=` · `/orders/<id>` · `/deliveries?status=&orderId=&mode=` · `/deliveries/<id>` · `/wallet`；POST `/orders`（沙盒下单→扣款→投递，`201`）· `/orders/<id>/deliver` · `/orders/<id>/cancel` |
+| `marketplace` | GET `/listings?q=&minPrice=&maxPrice=&category=&status=&sort=` · `/listings/<id>` · `/orders?status=&mode=&listingId=&buyer=` · `/orders/<id>` · `/deliveries?status=&orderId=&mode=` · `/deliveries/<id>` · `/wallet`；POST `/orders`（沙盒下单→扣款→投递，`201`）· `/orders/<id>/deliver` · `/orders/<id>/cancel`（本地沙盒演示） |
+| `ai-copilot` | GET `/capabilities`（只读声明）· `/copilot/history?limit=`；POST `/copilot/summarize`（`{messages:[{name,text}], maxPoints?}`）· `/copilot/recommend`（`{player:{pos}, interactions:{touchables,seats,payTargets}, intent?, limit?}`）——POST 仅传上下文做无副作用计算，无 `suggest-action`/执行路由（404） |
 
 ## 8. 前端面板（Edge 扩展管理页风格）
 
@@ -181,25 +183,26 @@ extensions/
 - 面板（`#extPanel`，`web/src/extensions.js`）：
   - **核心模块**区：逐个列出 7 个锁定模块，带 🔒 必需标记，没有开关。
   - **可选扩展**区：每张卡片显示首字图标、名称+版本、描述、状态点与状态行（`运行中 · PID 851 · 127.0.0.1:35731` / `未启用` / `已关闭 · 原 PID 851 已终止（SIGTERM · 退出码 143）` / `已崩溃` / `启动失败`）、SL 模块与权限 chip、`随宿主自启` chip；运行中时通过代理拉取 `/health` 显示摘要；右侧是 Edge 风格拨动开关。
-  - **marketplace 卡片内嵌沙盒商城**（运行中时）：显示沙盒钱包余额、5 件在售挂牌（`购买 L$xxx`）、最近 4 笔订单（状态徽标 `已投递`/`已付款 · 待投递`/`已取消`、`库存已同步/未同步`，以及 `投递`、`取消`、`重试写回` 按钮）；购买走 `POST /ext/marketplace/orders`，成功后钱包即时刷新（L$5000 → L$4820），toast 提示「已购买「…」· 扣款 L$180 · Direct Delivery → Received Items（库存已同步）」。`_shopAct` 在请求期间暂停面板轮询重绘，避免点击时重建卡片。
+  - **ai-copilot 卡片内只读副驾**（运行中时）：提示「只读副驾 · 只分析，不执行任何动作（离线规则引擎，不调用外部模型）」，两个按钮 **总结最近聊天**（把最近 60 条聊天上下文发给 `POST /ext/ai-copilot/copilot/summarize`，显示参与者/话题/待回应要点）与 **推荐附近交互**（把玩家 `pos` + `interactions` + 可选意图文本框发给 `POST /ext/ai-copilot/copilot/recommend`，显示按距离/意图排序的建议：`1. 坐下 · 观海长椅 · 0.7 m` + 理由 + 「只读建议，不执行」）；截图 `docs/screenshots/player-host-copilot.png`。
+  - **marketplace 卡片内嵌沙盒商城**（运行中时，仅作本地沙盒演示/测试夹具）：显示沙盒钱包余额、5 件在售挂牌（`购买 L$xxx`）、最近 4 笔订单（状态徽标 `已投递`/`已付款 · 待投递`/`已取消`、`库存已同步/未同步`，以及 `投递`、`取消`、`重试写回` 按钮）；购买走 `POST /ext/marketplace/orders`，成功后钱包即时刷新（L$5000 → L$4820），toast 提示「已购买「…」· 扣款 L$180 · Direct Delivery → Received Items（库存已同步）」。`_shopAct` 在请求期间暂停面板轮询重绘，避免点击时重建卡片。
   - 拨动开关 → `POST …/enable|disable`，toast 提示新 PID 或被杀 PID；失败时卡片显示 `lastError`。
 - 独立 Web 模式（无 C++ Host）：面板提示「扩展是宿主管理的独立进程，需要 C++ Host 模式才能启用」，仍列出锁定的核心模块。
-- 浏览器验证截图：`docs/screenshots/player-host-extensions.png`（库存已开启、PID 存活）、`player-host-extensions-off.png`（已关闭、原 PID 已终止）、`player-host-marketplace.png`（marketplace 开启后的内嵌商城：钱包 L$4820、5 件挂牌、最近订单全部已投递且库存已同步）、`player-standalone-extensions.png`（standalone 提示）。
+- 浏览器验证截图：`docs/screenshots/player-host-extensions.png`（库存已开启、PID 存活）、`player-host-extensions-off.png`（已关闭、原 PID 已终止）、`player-host-marketplace.png`（marketplace 沙盒商城：钱包 L$4820、5 件挂牌、最近订单全部已投递且库存已同步）、`player-host-copilot.png`（ai-copilot 只读副驾：聊天摘要 + 意图「想坐下」→ 推荐观海长椅 0.7 m，不执行）、`player-standalone-extensions.png`（standalone 提示）。
 
 ## 9. 测试与验证（已实测）
 
 ```bash
 cmake --build build
-ctest --test-dir build --output-on-failure            # webviewer_tests (326 checks) + extensions_unit (5 suites, 82 tests)
-timeout 90 node tests/e2e_extensions.mjs              # 扩展协议 e2e（77 项断言）
+ctest --test-dir build --output-on-failure            # webviewer_tests (326 checks) + extensions_unit (6 suites, 99 tests)
+timeout 150 node tests/e2e_extensions.mjs             # 扩展协议 e2e（93 项断言，含 ai-copilot 只读边界）
 timeout 420 python3 tests/browser_e2e.py --mode both  # 含面板交互 + 截图（host & standalone，每次运行使用全新临时目录）
 ```
 
 - 单测 `module_manager_manifest_validation_and_core_lock`：8 个目录的扫描结果（含路径穿越、绝对路径、`required:true`、非法 id、重复 id、坏 JSON、无清单目录），核心模块锁定，未知 id 拒绝。
 - 单测 `module_manager_enable_running_disable_kills_process`：真实拉起 Python 侧车 → `/health` 200 → token 校验（缺 token 401）→ 幂等 enable → disable 后 `kill(pid,0)` 返回 `ESRCH`、记录 `lastPid/lastSignal` → 重新 enable 得到新 PID → 绕过宿主 `SIGKILL` 后 `poll()` 报 `crashed` → `shutdown()` 杀干净 → 入口立即退出的扩展报 `startup_failed` 且退出码为 3。
-- 协议 e2e `tests/e2e_extensions.mjs`（77 项断言，每次启动宿主使用临时 `--library` / `--ext-log-dir` / `--ext-data-dir`）：清单/自启/核心锁定 400；enable 后 PID 存活、代理 `/health` 与查询参数转发（inventory 新种子 `16 个文件夹 · 24 件物品 · 5 件穿着中`、`/items?folder=Objects` 3 件、`/worn` 5 件、`/folders/Objects`、`/folders/Received%20Items` 收件箱 folderType=inbox / code 50 / 2 件种子 Direct Delivery 物品）；直连扩展端口无 token → 401；disable 后进程死亡、代理 503、`lastPid` 与 `SIGTERM` 记录；重新 enable 换新 PID 且 SQLite 数据保留（仍 24 件、5 穿着）；重启 social 换新 PID 且旧 PID 死亡、`/friends?online=1` → 3；宿主 SIGTERM 退出时所有侧车被杀；`--token` 模式下 `/api/extensions`、`POST`、`/ext/*` 均要求宿主 token，media `/now-playing` playing，marketplace `/summary`（5 挂牌 · 3 订单 2 已投递 · sandbox）、`/listings?maxPrice=400&sort=price_asc` → [180,240,360]、已投递订单带 `paidAt/deliveredAt/paymentRef`、排队投递指向 `Received Items`；经宿主代理 `POST /ext/marketplace/orders`：钱包初始 L$5000 → 下单 L$180 → `201` 即刻 `delivered`（`paymentRef=sandbox-pay-…`、新 `inventoryItemId`、投递 `Received Items`、`inventorySynced=true`）→ 钱包 L$4820、摘要 4 单 3 已投递；超额下单 `402 insufficient_funds` 钱包不变；`mode=live` → `400 live_mode_unavailable`；`POST /orders/<seed paid>/deliver` 续投成功并写回库存；随后在该宿主启用从未启动过的 inventory 侧车：摘要 `16 个文件夹 · 26 件物品 · 5 件穿着中`，`/items/<inventoryItemId>` 命中 `Matte Lipstick Set`（clothing/wearable，`folder=Received Items`，folderType inbox），续投的种子订单对应 `Island Hammock`（object），`Received Items` 共 4 件（2 种子 + 2 投递），marketplace 摘要 `inventorySynced=4 / inventoryUnsynced=0`；取消已投递订单 `409 order_not_cancellable`；`POST /api/scene` 仍 `405`、`POST /ext/core.scene/*` 仍 `404`。
-- 扩展单测 `tests/run_extension_tests.py`（`ctest` 的 `extensions_unit`，5 套件 82 例）：SDK（`open_sqlite` 的 WAL/NORMAL/busy_timeout、路由与 400/404/405、`q_int/q_flag/json_body`）、inventory 22（含 `receive_item` 入收件箱、重复/非法物品 409/400、旧库自动补建 inbox）、social 12、media 11、marketplace 34（含 SandboxWallet、下单→扣款→投递全链路、余额不足、超额/非法参数、续投重试、取消退款与幂等、跨重启持久化、投递写回 inventory 收件箱、桥接失败降级与幂等重试写回、0.3.x 库缺列自动迁移；详见 §11）。
-- 浏览器 e2e：每次运行创建独立临时 `--library` / `--ext-log-dir` / `--ext-data-dir` 并在结束时删除（扩展已有持久化 SQLite，避免上次回归的库存/好友/播放状态污染断言）；HUD 徽标 `1/4`；面板 7 个核心（无开关）+ 4 张扩展卡；social 自动运行且摘要「5 位好友（3 在线）· 2 个群」经代理显示；打开 inventory 开关 → 卡片 `运行中 · PID n · port`、进程真实存活（`os.kill(pid,0)`）、摘要「16 个文件夹 · 24 件物品 · 5 件穿着中」、徽标 `2/4`；关闭开关 → `已关闭 · 原 PID n 已终止（SIGTERM · 退出码 143）`、进程真实消失、徽标回到 `1/4`；随后开启 marketplace → 卡片内嵌商城出现 5 件挂牌与「沙盒钱包 L$5000」→ 点击「购买 L$180」后钱包变 L$4820、toast 显示「已购买「Matte Lipstick Set」· 扣款 L$180 · Direct Delivery → Received Items（库存已同步）」→ 对种子已付款订单点击「投递」后该行变 `已投递` 且显示 `库存已同步` → 截图 `player-host-marketplace.png` → 关闭 marketplace 开关后进程真实死亡、徽标回到 `1/4`；关闭面板后无控制台报错；standalone 模式显示提示与 7 个锁定核心（73 项断言全过）。
+- 协议 e2e `tests/e2e_extensions.mjs`（93 项断言，每次启动宿主使用临时 `--library` / `--ext-log-dir` / `--ext-data-dir`）：清单/自启/核心锁定 400；enable 后 PID 存活、代理 `/health` 与查询参数转发（inventory 新种子 `16 个文件夹 · 24 件物品 · 5 件穿着中`、`/items?folder=Objects` 3 件、`/worn` 5 件、`/folders/Objects`、`/folders/Received%20Items` 收件箱 folderType=inbox / code 50 / 2 件种子 Direct Delivery 物品）；直连扩展端口无 token → 401；disable 后进程死亡、代理 503、`lastPid` 与 `SIGTERM` 记录；重新 enable 换新 PID 且 SQLite 数据保留（仍 24 件、5 穿着）；重启 social 换新 PID 且旧 PID 死亡、`/friends?online=1` → 3；宿主 SIGTERM 退出时所有侧车被杀；`--token` 模式下 `/api/extensions`、`POST`、`/ext/*` 均要求宿主 token，media `/now-playing` playing，marketplace `/summary`（5 挂牌 · 3 订单 2 已投递 · sandbox）、`/listings?maxPrice=400&sort=price_asc` → [180,240,360]、已投递订单带 `paidAt/deliveredAt/paymentRef`、排队投递指向 `Received Items`；经宿主代理 `POST /ext/marketplace/orders`：钱包初始 L$5000 → 下单 L$180 → `201` 即刻 `delivered`（`paymentRef=sandbox-pay-…`、新 `inventoryItemId`、投递 `Received Items`、`inventorySynced=true`）→ 钱包 L$4820、摘要 4 单 3 已投递；超额下单 `402 insufficient_funds` 钱包不变；`mode=live` → `400 live_mode_unavailable`；`POST /orders/<seed paid>/deliver` 续投成功并写回库存；随后在该宿主启用从未启动过的 inventory 侧车：摘要 `16 个文件夹 · 26 件物品 · 5 件穿着中`，`/items/<inventoryItemId>` 命中 `Matte Lipstick Set`（clothing/wearable，`folder=Received Items`，folderType inbox），续投的种子订单对应 `Island Hammock`（object），`Received Items` 共 4 件（2 种子 + 2 投递），marketplace 摘要 `inventorySynced=4 / inventoryUnsynced=0`；取消已投递订单 `409 order_not_cancellable`；`POST /api/scene` 仍 `405`、`POST /ext/core.scene/*` 仍 `404`。ai-copilot：enable 后进程存活，`/health` 报只读摘要，`/capabilities` 声明 `writesWorld/writesWallet/writesInventory/executesActions/callsLLM/networkCalls=false`；经宿主代理 `POST /ext/ai-copilot/copilot/summarize` 返回参与者/话题「灯塔」/待回应摘要；`POST /ext/ai-copilot/copilot/recommend` 在意图「找个座位坐下」下把 `bench_seat` 排在第一位且所有建议 `executed=false`；`POST /ext/ai-copilot/copilot/suggest-action` → `404`（无执行路由）；`/copilot/history` 显示隔离 SQLite 中已记录 2 次分析；disable 后进程死亡、代理 503；token 模式下无 token POST summarize → 401、带 token → 200 且 `readOnly=true`。
+- 扩展单测 `tests/run_extension_tests.py`（`ctest` 的 `extensions_unit`，6 套件 99 例）：SDK（`open_sqlite` 的 WAL/NORMAL/busy_timeout、路由与 400/404/405、`q_int/q_flag/json_body`）、inventory 22（含 `receive_item` 入收件箱、重复/非法物品 409/400、旧库自动补建 inbox）、social 12、media 11、marketplace 34（含 SandboxWallet、下单→扣款→投递全链路、余额不足、超额/非法参数、续投重试、取消退款与幂等、跨重启持久化、投递写回 inventory 收件箱、桥接失败降级与幂等重试写回、0.3.x 库缺列自动迁移；详见 §11）、ai-copilot 17（消息裁剪/上限/坏项跳过、空聊天摘要、参与者/话题/问句提取、maxPoints 限幅、距离排序与「坐/触碰/付款」意图加权、坏坐标/空 interactions/limit 限幅、每条建议 `executed=false`、只读声明、SQLite WAL 审计与跨重启、路由表仅 GET+2 个计算 POST、无执行路由 404/405、坏 JSON/坏查询 400）。
+- 浏览器 e2e：每次运行创建独立临时 `--library` / `--ext-log-dir` / `--ext-data-dir` 并在结束时删除（扩展已有持久化 SQLite，避免上次回归的库存/好友/播放状态污染断言）；HUD 徽标 `1/5`；面板 7 个核心（无开关）+ 5 张扩展卡；social 自动运行且摘要「5 位好友（3 在线）· 2 个群」经代理显示；打开 inventory 开关 → 卡片 `运行中 · PID n · port`、进程真实存活（`os.kill(pid,0)`）、摘要「16 个文件夹 · 24 件物品 · 5 件穿着中」、徽标 `2/5`；关闭开关 → `已关闭 · 原 PID n 已终止（SIGTERM · 退出码 143）`、进程真实消失、徽标回到 `1/5`；随后开启 marketplace → 卡片内嵌商城出现 5 件挂牌与「沙盒钱包 L$5000」→ 点击「购买 L$180」后钱包变 L$4820、toast 显示「已购买「Matte Lipstick Set」· 扣款 L$180 · Direct Delivery → Received Items（库存已同步）」→ 对种子已付款订单点击「投递」后该行变 `已投递` 且显示 `库存已同步` → 截图 `player-host-marketplace.png` → 关闭 marketplace 开关后进程真实死亡、徽标回到 `1/5`；随后开启 ai-copilot → 卡片显示「接口已连通：只读副驾 · 已分析 0 次 · 不执行任何动作」与只读提示 → 点击「总结最近聊天」显示含「访客」的聊天摘要 → 填写意图「想找个座位坐下」并点击「推荐附近交互」显示 `坐下 · 观海长椅 · 0.7 m` 等只读建议 → 截图 `player-host-copilot.png` → 关闭开关后进程真实死亡、徽标回到 `1/5`；关闭面板后无控制台报错；standalone 模式显示提示与 7 个锁定核心。
 
 ## 11. 模块重构规范（0.2.0）
 
@@ -226,11 +229,14 @@ extensions/
 
 ### 11.2 模块对照
 
+> 新增的 `ai-copilot`（目录名 `extensions/ai-copilot`，Python 包 `wv_copilot`）沿用同一 SDK/SQLite/进程约定，但它不是 SL 领域数据模型：没有种子库，只有 append-only 审计表 `analyses`；`POST` 只传上下文用于无副作用计算，不提供任何执行 SL 动作的接口。
+
 | 模块 | 对齐的 SL 语义 | 种子数据 | 单测 |
 | --- | --- | --- | --- |
 | `inventory` | `LLPermissions`（五组掩码 + `fix()` 生效权限：owner=base&owner；everyone 永不含 modify；nextOwner=base&nextOwner）、`LLAssetType`/`LLInventoryType`/`LLFolderType` 数值、`LLSaleInfo`、物品 flags/subtype | 16 文件夹（root→13 子目录 + Outfits/Current Outfit + Received Items 收件箱）、24 物品（含 2 件种子投递物品）、5 件当前穿着；`receive_item` 写入收件箱并补全 owner 权限 | 22 |
 | `social` | `LLRelationship` 好友权限位（seeOnline/seeOnMap/modifyObjects）、群组角色、`LLIMModel` 会话（未读、最后一条消息、置顶排序） | 5 好友（3 在线）、2 群、3 条 IM 会话（3 未读） | 12 |
 | `media` | `LLParcel::getMusicURL`（parcel_audio）、`LLMediaEntry`（media_on_prim：home URL、auto play/loop/scale/zoom、controls=standard/mini、尺寸）、`LLStreamingAudio` 单流播放 | 3 条流（2 parcel + 1 prim）、s-001 播放中（`elapsedSec` 按 `started_at` 实时算，重启续播） | 11 |
+| `ai-copilot` | 只读副驾（离线确定性规则，不调用 LLM/网络）：`normalize_messages`/`analyze_chat`、`normalize_interactions`/`rank_interactions`；无种子数据 | 无（仅有请求时写入的本地审计表） | 17 |
 | `marketplace` | 挂牌 + **下单→扣款→Direct Delivery 投递到 `Received Items`**：`orders`（status 状态机 `ORDER_FLOW`、`paid_at`、`payment_ref`、`delivered_at`）、`deliveries`（method、folder、attempts、`inventory_item_id`、`inventory_synced`、`inventory_error`、error）、`wallet`（沙盒余额）；订单/投递带 `mode`（`sandbox`/`live`）+ CHECK 约束与 FK，`live` 订单必须显式交易号 | 5 挂牌（L$180–1600）、3 笔 sandbox 订单（2 已投递、1 已扣款待投递）、3 条投递记录（2 delivered 且已写回库存、1 queued）、钱包 L$5000 | 34 |
 
 > marketplace 0.4.0 已开放沙盒写接口并完成跨扩展写回：`POST /orders` 在服务层临界区内完成下单→扣款→建投递→投递（`pending→paid→delivering→delivered`）；投递完成后由 `wv_marketplace/received_items.py`（`InventoryReceipts`）把同一个 `inventoryItemId`、标题、类别映射的 asset/inventory 类型和 `Direct Delivery · 订单 <id>` 描述写入 inventory 扩展的 SQLite `Received Items`（folderType inbox，默认 owner 满权限），并记录 `inventorySynced / inventoryError`。桥接目标目录默认是 marketplace 数据目录的同级 `inventory`（可用 `WV_MARKETPLACE_INVENTORY_DIR` 覆盖）；inventory 若尚未运行，桥接会按其种子初始化该库（16 文件夹 · 24 物品）再收货。库存写回失败不回滚已付款投递（`inventorySynced=false`），`POST /orders/<id>/deliver` 对已 delivered 但未同步的订单幂等重试写回；`POST /orders/<id>/cancel` 取消 `pending`/`paid` 并退款。`live` 模式表结构已留好，写接口返回 `400 live_mode_unavailable`。0.3.x 旧库启动时自动 `ALTER TABLE` 补列。

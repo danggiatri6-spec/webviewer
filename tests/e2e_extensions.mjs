@@ -106,6 +106,9 @@ if (!fs.existsSync(hostBin)) {
 }
 
 const post = (base, p, headers = {}) => fetch(`${base}${p}`, { method: 'POST', headers, body: '' });
+const postBody = (base, p, body, headers = {}) => fetch(`${base}${p}`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+});
 const getJson = async (base, p, headers = {}) => {
   const r = await fetch(`${base}${p}`, { headers });
   let body = null;
@@ -115,7 +118,7 @@ const getJson = async (base, p, headers = {}) => {
 
 const host = await startHost();
 check('host listening with extensions', host.started, host.log().split('\n')[0]);
-check('startup log reports 4 extensions installed', /extensions: 4 installed/.test(host.log()), host.log().split('\n')[1] || '');
+check('startup log reports 5 extensions installed', /extensions: 5 installed/.test(host.log()), host.log().split('\n')[1] || '');
 
 try {
   // ---------------- inventory (locked core + optional extensions) ----------------
@@ -127,16 +130,19 @@ try {
     list.core.some((c) => c.id === 'core.scene') && list.core.some((c) => c.id === 'core.net') &&
     list.core.some((c) => c.id === 'core.wallet'));
   const ids = list.extensions.map((e) => e.id);
-  check('4 optional extensions installed', JSON.stringify(ids) === JSON.stringify(['inventory', 'marketplace', 'media', 'social']), ids.join(','));
+  check('5 optional extensions installed (incl. read-only ai-copilot)', JSON.stringify(ids) === JSON.stringify(['ai-copilot', 'inventory', 'marketplace', 'media', 'social']), ids.join(','));
   const byId = (l, id) => l.extensions.find((e) => e.id === id);
+  const copilot0 = byId(list, 'ai-copilot');
+  check('ai-copilot manifest advertises read-only permissions', copilot0.state === 'stopped' && copilot0.valid === true &&
+    JSON.stringify(copilot0.permissions) === JSON.stringify(['copilot.chat.read', 'copilot.scene.read']), JSON.stringify(copilot0.permissions));
   const social0 = byId(list, 'social');
   check('autostart extension "social" is running after host boot', social0.state === 'running' && social0.pid > 0 && social0.autostart === true, JSON.stringify({ state: social0.state, pid: social0.pid }));
   check('autostart sidecar process is alive', alive(social0.pid), `pid ${social0.pid}`);
-  for (const id of ['inventory', 'marketplace', 'media']) {
+  for (const id of ['ai-copilot', 'inventory', 'marketplace', 'media']) {
     const e = byId(list, id);
     check(`non-autostart extension "${id}" starts stopped`, e.state === 'stopped' && e.pid === 0 && e.autostart === false);
   }
-  check('runningCount = 1', list.runningCount === 1 && list.totalCount === 4);
+  check('runningCount = 1', list.runningCount === 1 && list.totalCount === 5);
 
   // ---------------- mandatory core modules cannot be switched off ----------------
   let r = await post(host.base, '/api/extensions/core.scene/disable');
@@ -211,6 +217,58 @@ try {
   h = await getJson(host.base, '/ext/social/friends?online=1');
   check('restarted social answers /ext/social/friends?online=1', h.status === 200 && h.body.total === 3, JSON.stringify(h.body.total));
 
+  // ---------------- ai-copilot: read-only sidecar (chat summary + interaction recommendations) ----------------
+  r = await post(host.base, '/api/extensions/ai-copilot/enable');
+  j = await r.json();
+  const copilotPid = (j.extension && j.extension.pid) || 0;
+  check('enable ai-copilot -> running sidecar', r.status === 200 && j.ok === true && j.extension.state === 'running' && copilotPid > 0 && alive(copilotPid), `pid ${copilotPid}`);
+  h = await getJson(host.base, '/ext/ai-copilot/health');
+  check('ai-copilot /health via proxy reports read-only summary', h.status === 200 && h.body.id === 'ai-copilot' && /只读副驾/.test(h.body.summary || ''), JSON.stringify(h.body && h.body.summary));
+  h = await getJson(host.base, '/ext/ai-copilot/capabilities');
+  check('ai-copilot /capabilities declares compute-only (no world/wallet/inventory writes, no action execution, no network)',
+    h.status === 200 && h.body.readOnly === true && h.body.writesWorld === false && h.body.writesWallet === false &&
+    h.body.writesInventory === false && h.body.executesActions === false && h.body.callsLLM === false && h.body.networkCalls === false,
+    JSON.stringify(h.body));
+  let cr = await postBody(host.base, '/ext/ai-copilot/copilot/summarize', {
+    messages: [
+      { name: '访客', text: '有人知道灯塔怎么走吗？' },
+      { name: 'Alice', text: '灯塔在北边，长椅旁边就能看到' },
+      { name: 'Bob', text: '长椅那边看海也不错' },
+    ],
+  });
+  let cj = await cr.json();
+  check('POST /ext/ai-copilot/copilot/summarize -> read-only chat summary (participants/topics/question)',
+    cr.status === 200 && cj.ok === true && cj.readOnly === true && cj.executesActions === false &&
+    cj.messageCount === 3 && cj.participants.some((p) => p.name === 'Alice' && p.count === 1) &&
+    (cj.topics || []).includes('灯塔') && /待回应/.test(cj.summary || '') && cj.analysisId >= 1, JSON.stringify(cj.summary));
+  cr = await postBody(host.base, '/ext/ai-copilot/copilot/recommend', {
+    player: { pos: [0, 0, 23] },
+    interactions: {
+      seats: [{ seatId: 'bench_seat', entity: 'bench_seat', label: '观海长椅', pos: [2.9, 1.1, 23.5] }],
+      touchables: [{ entity: 'lighthouse', label: '灯塔', pos: [0, 6, 23] }],
+      payTargets: [{ entity: 'tip_jar', label: '小费箱', pos: [5, 1, 23] }],
+    },
+    intent: '找个座位坐下',
+  });
+  cj = await cr.json();
+  check('POST /ext/ai-copilot/copilot/recommend -> intent-aware suggestion, never executed',
+    cr.status === 200 && cj.ok === true && cj.readOnly === true && cj.executesActions === false && cj.preferredAction === 'sit' &&
+    cj.suggestions[0].action === 'sit' && cj.suggestions[0].seatId === 'bench_seat' &&
+    cj.suggestions.every((sg) => sg.executed === false) && /推荐/.test(cj.summaryText || ''), JSON.stringify(cj.suggestions && cj.suggestions[0]));
+  r = await postBody(host.base, '/ext/ai-copilot/copilot/suggest-action', { action: 'sit', seatId: 'bench_seat' });
+  check('ai-copilot has no action-execution route: POST suggest-action -> 404', r.status === 404, `HTTP ${r.status}`);
+  h = await getJson(host.base, '/ext/ai-copilot/copilot/history?limit=5');
+  check('ai-copilot audit history persisted in isolated SQLite (2 analyses, newest recommend)',
+    h.status === 200 && h.body.total === 2 && h.body.analyses.length === 2 && h.body.analyses[0].kind === 'interaction_recommend' &&
+    h.body.analyses[0].suggestionCount >= 1 && h.body.analyses[1].kind === 'chat_summary', JSON.stringify(h.body && h.body.total));
+  h = await getJson(host.base, '/ext/ai-copilot/summary');
+  check('ai-copilot summary counts analyses and stays read-only', h.status === 200 && h.body.readOnly === true && h.body.analyses === 2 && /不执行任何动作/.test(h.body.text || ''), JSON.stringify(h.body && h.body.text));
+  r = await post(host.base, '/api/extensions/ai-copilot/disable');
+  j = await r.json();
+  check('disable ai-copilot -> stopped, sidecar process dead', r.status === 200 && j.extension.state === 'stopped' && j.extension.lastPid === copilotPid && await waitDead(copilotPid), `pid ${copilotPid}`);
+  h = await getJson(host.base, '/ext/ai-copilot/summary');
+  check('ai-copilot proxy after disable -> 503', h.status === 503 && h.body.error === 'extension_not_running');
+
   // ---------------- error handling and read-only boundary ----------------
   r = await post(host.base, '/api/extensions/does-not-exist/enable');
   j = await r.json().catch(() => null);
@@ -238,11 +296,12 @@ try {
   let mediaPid = 0;
   let marketplacePid = 0;
   let invTokenPid = 0;
+  let copilotTokenPid = 0;
   try {
     let g = await getJson(host2.base, '/api/extensions');
     check('token mode: GET /api/extensions without token -> 401', g.status === 401);
     g = await getJson(host2.base, '/api/extensions', { 'X-WebViewer-Token': SECRET });
-    check('token mode: GET /api/extensions with token -> 200', g.status === 200 && g.body.totalCount === 4);
+    check('token mode: GET /api/extensions with token -> 200', g.status === 200 && g.body.totalCount === 5);
     r = await post(host2.base, '/api/extensions/media/enable');
     check('token mode: POST enable without token -> 401', r.status === 401);
     r = await post(host2.base, '/api/extensions/media/enable', { 'X-WebViewer-Token': SECRET });
@@ -253,6 +312,22 @@ try {
     check('token mode: /ext proxy without token -> 401', g.status === 401);
     g = await getJson(host2.base, '/ext/media/now-playing', { 'X-WebViewer-Token': SECRET });
     check('token mode: /ext/media/now-playing -> playing', g.status === 200 && g.body.playing === true, JSON.stringify(g.body.title));
+
+    // ai-copilot: token-protected read-only compute via /ext proxy
+    r = await post(host2.base, '/api/extensions/ai-copilot/enable', { 'X-WebViewer-Token': SECRET });
+    j = await r.json();
+    copilotTokenPid = (j.extension && j.extension.pid) || 0;
+    check('token mode: enable ai-copilot -> running', r.status === 200 && j.extension.state === 'running' && copilotTokenPid > 0);
+    let ac = await fetch(`${host2.base}/ext/ai-copilot/copilot/summarize`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"messages":[]}',
+    });
+    check('token mode: POST /ext/ai-copilot summarize without token -> 401', ac.status === 401, `HTTP ${ac.status}`);
+    ac = await fetch(`${host2.base}/ext/ai-copilot/copilot/summarize`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-WebViewer-Token': SECRET },
+      body: JSON.stringify({ messages: [{ name: '访客', text: '大家好' }] }),
+    });
+    check('token mode: POST /ext/ai-copilot summarize with token -> 200 read-only', ac.status === 200 &&
+      (await ac.json()).readOnly === true, `HTTP ${ac.status}`);
 
     // marketplace: listings + order -> Direct Delivery pipeline, sandbox mode
     r = await post(host2.base, '/api/extensions/marketplace/enable', { 'X-WebViewer-Token': SECRET });
@@ -354,6 +429,7 @@ try {
   check('token-mode host shutdown killed media sidecar', await waitDead(mediaPid));
   check('token-mode host shutdown killed marketplace sidecar', await waitDead(marketplacePid));
   check('token-mode host shutdown killed inventory sidecar', await waitDead(invTokenPid));
+  check('token-mode host shutdown killed ai-copilot sidecar', await waitDead(copilotTokenPid));
 } catch (err) {
   console.error('unexpected error:', err);
   failures.push('exception');

@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 1,
+  "id": "ai-copilot",
+  "name": "AI 只读副驾",
+  "version": "0.1.0",
+  "description": "只读 AI 副驾：离线总结最近公屏聊天、按 interactions 推荐最近座位/触碰/付款点；只分析不执行，不写世界/库存/钱包。",
+  "slModules": [
+    "llchatbar",
+    "llimview"
+  ],
+  "permissions": [
+    "copilot.chat.read",
+    "copilot.scene.read"
+  ],
+  "entry": "main.py",
+  "autostart": false
+}

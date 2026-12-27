@@ -98,9 +98,16 @@ async function boot() {
   hud.setHostKind(standalone ? 'local' : 'host');
 
   // ---- Edge-extension-style module manager (host mode only for sidecars) ----
+  // Recent chat transcript kept for the read-only AI copilot context (last 60 lines).
+  const recentChat = [];
   const extensions = new ExtensionsPanel({
     token: TOKEN,
     standalone,
+    copilotContext: {
+      chat: () => recentChat.slice(-60),
+      player: () => ({ pos: lastState ? lastState.pos : [0, 0, 0], yaw: lastState ? lastState.yaw : 0 }),
+      interactions: () => ({ touchables, seats, payTargets }),
+    },
     onToast: (m) => hud.toast(m),
     onChange: (data) => hud.setExtCount(data),
     onOpenChange: (open) => {
@@ -521,11 +528,18 @@ async function boot() {
     },
     onChat: (msg) => {
       hud.appendChatLine(msg);
+      recentChat.push({ name: msg.name || '访客', text: msg.text || '', from: msg.from || 'player', timeMs: msg.timeMs });
+      if (recentChat.length > 60) recentChat.splice(0, recentChat.length - 60);
       if (pocketMode) hud.setPocketInfo(`最新消息 ${msg.name || '?'}：${msg.text || ''}`);
     },
     onChatLog: (list) => {
       hud.clearChat();
-      for (const msg of list) hud.appendChatLine(msg);
+      recentChat.length = 0;
+      for (const msg of list) {
+        hud.appendChatLine(msg);
+        recentChat.push({ name: msg.name || '访客', text: msg.text || '', from: msg.from || 'player', timeMs: msg.timeMs });
+      }
+      if (recentChat.length > 60) recentChat.splice(0, recentChat.length - 60);
     },
     onTouchResult: (res) => {
       if (res.ok) {

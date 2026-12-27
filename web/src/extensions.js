@@ -27,9 +27,10 @@ function el(tag, className, text) {
 }
 
 export class ExtensionsPanel {
-  constructor({ token = '', standalone = false, onToast = () => {}, onChange = () => {}, onOpenChange = null } = {}) {
+  constructor({ token = '', standalone = false, copilotContext = null, onToast = () => {}, onChange = () => {}, onOpenChange = null } = {}) {
     this.token = token;
     this.standalone = standalone;
+    this.copilotContext = copilotContext; // read-only AI copilot context: chat() / player() / interactions()
     this.onToast = onToast;
     this.onChange = onChange;
     this.onOpenChange = onOpenChange;
@@ -268,7 +269,109 @@ export class ExtensionsPanel {
       card.appendChild(shop);
       this._renderShop(shop);
     }
+    // AI copilot running: read-only actions (summarize chat / recommend interactions). Never executes.
+    if (ext.id === 'ai-copilot' && ext.state === 'running' && !busy) {
+      const box = el('div', 'copilot-box');
+      box.dataset.copilot = 'ai-copilot';
+      card.appendChild(box);
+      this._renderCopilot(box);
+    }
     return card;
+  }
+
+  // ---- AI copilot (read-only: analysis only, never sends world/wallet actions) ----
+  _renderCopilot(boxEl) {
+    if (!boxEl) return;
+    boxEl.textContent = '';
+    boxEl.appendChild(el('div', 'copilot-note', '只读副驾 · 只分析，不执行任何动作（离线规则引擎，不调用外部模型）'));
+    const actions = el('div', 'copilot-actions');
+    const intent = document.createElement('input');
+    intent.type = 'text';
+    intent.className = 'copilot-intent';
+    intent.placeholder = '意图（可选，如：想坐下 / 找小费箱）';
+    intent.maxLength = 60;
+    intent.dataset.copilot = 'intent';
+    const mkBtn = (kind, label, cls) => {
+      const b = el('button', cls, label);
+      b.type = 'button';
+      b.dataset.copilot = kind;
+      b.addEventListener('click', () => this._copilotAnalyze(kind, boxEl));
+      return b;
+    };
+    actions.appendChild(mkBtn('summary', '总结最近聊天', 'copilot-btn'));
+    actions.appendChild(mkBtn('recommend', '推荐附近交互', 'copilot-btn primary'));
+    boxEl.appendChild(actions);
+    boxEl.appendChild(intent);
+    const out = el('div', 'copilot-output');
+    out.dataset.copilot = 'output';
+    boxEl.appendChild(out);
+  }
+
+  async _copilotAnalyze(kind, boxEl) {
+    const out = boxEl.querySelector('[data-copilot="output"]');
+    const intentEl = boxEl.querySelector('[data-copilot="intent"]');
+    const buttons = Array.from(boxEl.querySelectorAll('button[data-copilot]'));
+    const ctx = this.copilotContext;
+    if (!out) return;
+    if (!ctx) {
+      out.textContent = '副驾上下文不可用（需要完整的前端会话）。';
+      out.classList.add('bad');
+      return;
+    }
+    for (const b of buttons) b.disabled = true;
+    out.classList.remove('bad', 'ok');
+    out.dataset.kind = '';
+    out.textContent = kind === 'summary' ? '只读副驾正在总结最近聊天…' : '只读副驾正在按当前位置推荐交互点…';
+    try {
+      let url;
+      let body;
+      if (kind === 'summary') {
+        url = '/ext/ai-copilot/copilot/summarize';
+        body = { messages: ctx.chat() };
+      } else {
+        url = '/ext/ai-copilot/copilot/recommend';
+        body = { player: ctx.player(), interactions: ctx.interactions(), intent: (intentEl && intentEl.value.trim()) || '' };
+      }
+      const res = await this._fetchJson(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!out.isConnected) return;
+      out.textContent = '';
+      out.classList.add('ok');
+      if (kind === 'summary') {
+        out.dataset.kind = res.kind || 'chat_summary';
+        out.dataset.summary = res.summary || '';
+        out.appendChild(el('div', 'copilot-meta', `聊天摘要 · ${res.messageCount} 条消息 · ${(res.participants || []).length} 人参与`));
+        for (const p of res.points || []) out.appendChild(el('div', 'copilot-line', p));
+        if ((res.topics || []).length) out.appendChild(el('div', 'copilot-topics', `话题：${res.topics.join(' · ')}`));
+        out.appendChild(el('div', 'copilot-foot', `只读副驾 · 仅分析，不执行（analysis #${res.analysisId ?? '—'}）`));
+      } else {
+        out.dataset.kind = res.kind || 'interaction_recommend';
+        out.dataset.summary = res.summaryText || '';
+        const sugg = res.suggestions || [];
+        out.appendChild(el('div', 'copilot-meta', `交互推荐 · ${sugg.length} 条只读建议（不执行）`));
+        if (!sugg.length) {
+          out.appendChild(el('div', 'copilot-line', res.summaryText || '当前位置附近没有可推荐的交互点。'));
+        }
+        for (const s of sugg) {
+          const row = el('div', 'copilot-suggest');
+          const head = el('div', 'copilot-line', `${s.rank}. ${s.actionLabel} · ${s.label} · ${Number(s.distance).toFixed(1)} m`);
+          head.dataset.suggestionAction = s.action;
+          row.appendChild(head);
+          row.appendChild(el('div', 'copilot-reason', `${s.reason} · ${s.hint || '只读建议，不执行'}`));
+          out.appendChild(row);
+        }
+        out.appendChild(el('div', 'copilot-foot', `只读副驾 · 仅分析，不执行（analysis #${res.analysisId ?? '—'}）`));
+      }
+    } catch (err) {
+      if (!out.isConnected) return;
+      out.classList.add('bad');
+      out.textContent = `副驾分析失败：${err.message || err}`;
+    } finally {
+      for (const b of buttons) b.disabled = false;
+    }
   }
 
   // ---- marketplace mini shop (sandbox 下单 → 扣款 → Direct Delivery) ----
