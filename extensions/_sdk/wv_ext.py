@@ -20,12 +20,32 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 MAX_BODY_BYTES = 64 * 1024
+
+
+def open_sqlite(path, timeout=5.0, check_same_thread=False):
+    """Open an extension-local SQLite connection tuned for sidecar lifecycle.
+
+    Sidecars can be SIGTERM/SIGKILL-ed by the host at any moment, so every
+    module opens its database through this helper:
+      * journal_mode=WAL   — readers never block the writer; a killed process
+                             leaves a recoverable -wal file instead of a torn db
+      * synchronous=NORMAL — durable enough for WAL, far fewer fsyncs on kill
+      * busy_timeout=5000  — short grace period instead of immediate lock errors
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    conn = sqlite3.connect(path, timeout=timeout, check_same_thread=check_same_thread)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
 
 
 class ApiError(Exception):

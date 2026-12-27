@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from typing import Dict, Iterable, List, Optional
+
+from wv_ext import open_sqlite
 
 from .model import Category, Item, Permissions
 
@@ -62,8 +63,7 @@ class InventoryStore:
         self.data_dir = data_dir
         os.makedirs(data_dir, exist_ok=True)
         self.path = os.path.join(data_dir, filename)
-        self._db = sqlite3.connect(self.path, check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
+        self._db = open_sqlite(self.path)
         self._db.executescript(_SCHEMA)
         self._db.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)",
@@ -74,7 +74,7 @@ class InventoryStore:
     def close(self) -> None:
         try:
             self._db.close()
-        except sqlite3.Error:
+        except Exception:  # noqa: BLE001 - closing an already-broken handle must not raise
             pass
 
     # ---- meta ------------------------------------------------------------
