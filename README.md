@@ -95,7 +95,7 @@ web/
 demo/             coastal-demo.inrealm + coastal-demo.interactions.json
 tools/            make_demo_pack.py · export_web_bundle.py
 tests/            e2e_protocol.mjs · browser_e2e.py
-docs/             architecture.md · player-protocol-v1.md · port-map.md · screenshots/
+docs/             architecture.md · player-protocol-v1.md · port-map.md · sl-module-webification.md · screenshots/
 ```
 
 ## Interaction map (`*.interactions.json`)
