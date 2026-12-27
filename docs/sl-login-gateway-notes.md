@@ -1,0 +1,107 @@
+# SL 登录与区域连接接口清单（Web 会话网关调研）
+
+> 来源：本地 `sl-hybrid-viewer`（Linden 官方 viewer 基底 @ `aa689188a9`）源码阅读：
+> `indra/viewer_components/login/lllogin.cpp`、`indra/newview/lllogininstance.cpp`、
+> `indra/newview/llstartup.cpp`（~L3887-4100）、`indra/newview/llviewernetwork.cpp`、
+> `indra/newview/llsecapi.cpp`。
+> 本文是源码级接口梳理，未用真实 SL 账号对登录服务做在线验证。
+
+## 0. 结论
+
+- SL 登录是「LLSD/XML-RPC 风格 POST → 拿种子 capability + 区域地址 → UDP circuit → CAPS HTTP」四段式，浏览器无法直接完成（无 CORS、UDP 不存在、凭证不能交给页面）。
+- 要支持“Web 端输入 SL 账号登录”，必须有一个后端 **SL 会话网关（BFF）**：代用户登录、在内存保存会话、在服务端保持 UDP 区域连接，再通过 WebSocket 把状态喂给浏览器。
+- 不登录 SL 的纯静态 WASM 模式（`.inrealm` 场景包）与这条线相互独立。
+
+## 1. 登录端点（LLGridManager / llviewernetwork.cpp）
+
+| 网格 | 登录 URI |
+|---|---|
+| Main (Agni) | `https://login.agni.lindenlab.com/cgi-bin/login.cgi` |
+| Beta (Aditi) | `https://login.aditi.lindenlab.com/cgi-bin/login.cgi` |
+
+## 2. 登录请求（LLLoginInstance 构造，lllogininstance.cpp L180-310）
+
+结构：`{ method: "login_to_simulator", params: {...}, options: [...], http_params: {...} }`，LLSD 编码 POST 到登录 URI。
+
+**params 字段**
+
+| 字段 | 说明 |
+|---|---|
+| `username` + `passwd` | 账号型凭证（`account` 类型） |
+| `first` + `last` + `passwd` | 旧式 agent 凭证（`$1$` 前缀 secret） |
+| `start` | 起始位置字符串（由 `construct_start_string()` 生成，含区域/坐标） |
+| `version` / `channel` | viewer 版本与渠道（服务端会校验/提示更新） |
+| `platform` / `platform_version` / `platform_string` / `address_size` | 平台信息 |
+| `mac` / `id0` / `host_id` | 设备指纹类参数（哈希后的唯一 ID、序列号、HostID） |
+| `last_exec_event` / `last_exec_duration` / `last_exec_session_id` | 上次会话状态 |
+| `agree_to_tos` / `read_critical` | 初始为 `false`，TOS/公告弹窗确认后重发为 `true` |
+| `extended_errors` | `true`：返回 `message_id` / `message_args` |
+| `token` | 初始为 `""`；MFA 挑战后填入一次性验证码 |
+| `mfa_hash` | 记住设备时的 MFA 哈希（来自上次响应 `mfa_hash`） |
+
+**options**（请求的可选数据，节选）：`inventory-skel`、`initial-outfit`、`gestures`、`display_names`、`event_categories`、`event_notifications`、`classified_categories`、`adult_compliant`、`buddy-list`、`newuser-config`、`ui-config`、`advanced-mode`、`max-agent-groups`、`map-server-url`、`voice-config`、`tutorial_setting`、`login-flags`、`global-textures`。
+
+**http_params**：`timeout`、`retries`、`DNSCacheTimeout`。
+
+**重定向**：响应 `responses.next_url` / `responses.next_method` 时，LLLogin 会向新地址重发请求（循环），直到 `status == "Complete"`（lllogin.cpp L200-260）。
+
+## 3. 登录响应
+
+**成功**：`responses.login == "true"`，字段（llstartup.cpp 解析）：
+
+| 字段 | 用途 |
+|---|---|
+| `agent_id` / `session_id` / `secure_session_id` | 代理身份与会话 |
+| `circuit_code` | UDP 电路编号 |
+| `sim_ip` / `sim_port` | 目标区域模拟器地址（UDP） |
+| `region_x` / `region_y` | 区域网格坐标 |
+| `look_at` / `start_location` / `agent_region_access` | 初始视角与权限 |
+| `seed_capability` | CAPS 种子 URL（后续 HTTP capability 的入口） |
+| `display_name` | 显示名 |
+| `home` | 家位置信息 |
+| `inventory-root[].folder_id` | 库存根目录 |
+| `buddy-list[]` | 好友列表（`buddy_id` / `buddy_rights_has` / `buddy_rights_given`） |
+
+**失败**：`responses.login == "false"`，`reason` 取值（lllogininstance.cpp `handleLoginFailure`）：
+`tos`（需同意服务条款）、`critical`（关键公告）、`update`（强制更新）、`mfa_challenge`（要求 MFA 验证码）、`key` / `presence` / `connect` 等。
+MFA 流程：收到 `mfa_challenge` → 把响应里的 `mfa_hash` 写入下次请求 → 弹窗输入 6 位验证码（去空白）→ `params.token = 验证码` 重发登录。
+
+## 4. 登录之后（区域连接）
+
+1. **UDP 电路**：用 `sim_ip:sim_port` + `circuit_code` 连接区域模拟器；发送 `CompleteAgentMovement`，处理 `RegionHandshake` → 回 `RegionHandshakeReply`，然后持续 `AgentUpdate`，接收对象/地形更新（`ObjectUpdate`、`LayerData` 等）。实现位于 `llmessage`（LLSD message builder/reader、circuit）与 `newview` 的 `llviewerregion` / `llworld`。
+2. **CAPS**：向 `seed_capability` POST LLSD，拿到一组 capability URL（事件队列 `EventQueueGet`、`GetTexture`、`GetMesh`、`ViewerInfo` 等），后续资产与事件都走这些 HTTP 端点。
+3. 资产：纹理（JPEG2000）、网格（LLMesh/GLTF）通过 capability / HTTP 下载并解码。
+
+## 5. Web 会话网关建议结构（路线 B）
+
+```
+浏览器（手机 Web）
+  │  HTTPS 表单：SL 账号/密码/MFA（仅登录瞬间，不落库、不写日志）
+  ▼
+SL 会话网关（BFF，Node/Python/Go 任一）
+  ├─ 登录代理：按 §2 组请求 → POST login.cgi → 处理 redirect / TOS / mfa_challenge / update
+  ├─ 会话存储：内存保存 agent_id/session_id/seed_capability/circuit_code（+ 自有 HttpOnly cookie）
+  ├─ 区域客户端：复用 C++ llmessage 的 UDP/circuit 代码（原生进程或 WASM-in-Node），
+  │              用 sim_ip/sim_port/circuit_code 建电路、跑 AgentUpdate、维护区域状态
+  └─ Caps/资产：llcorehttp 或等价 HTTP 客户端访问 seed_capability 与资产 CDN
+  │  WebSocket（自有协议：认证 → 状态流 / 输入 / 聊天 / 交互）
+  ▼
+webviewer 前端（现有 three.js 渲染 + WASM PlayerWorld 交互规则）
+```
+
+**需要从 viewer 搬的模块（最小集）**：`indra/viewer_components/login`（请求构造与重定向循环）、`lllogininstance`（params/options/MFA/TOS 状态机）、`llmessage`（LLSD 消息、circuit、区域消息）、`llcorehttp`（CAPS）、`llimage`/`llimagej2coj`（或服务端转码）。
+
+**浏览器为什么不能直连**：登录端点无 CORS 头（浏览器 fetch 会被拦）；SL 密码不能交给页面 JS；区域流量是 UDP，浏览器无 raw socket；capability/资产下载同样受跨域限制。
+
+## 6. 合规与安全注意点
+
+- SL Third Party Viewer Policy：第三方 viewer/客户端登录 SL 只能把用户提供的 SL 凭证直接提交给 Linden 登录服务，不得转手第三方；自建 Web 登录页需保持“只代传 SL 凭证”的形态并保留 LGPL-2.1 声明。
+- 后端绝不存储 SL 密码；日志里不打印 `passwd` / `token` / `mfa_hash`（viewer 自己也是 `hidePasswd` 后再打日志）。
+- 必须支持 TOS / critical / update 三类登录失败的重试分支，否则 SL 侧更新公告会导致全部登录失败。
+- MFA 支持是硬要求（`mfa_challenge` → `token` 重发）。
+
+## 7. 尚未验证 / 下一步
+
+- 未用真实 SL 账号实测登录端点（无凭证）；建议先做一个命令行小工具验证：`login_to_simulator` 请求格式 → 响应字段 → `mfa_challenge` / `tos` 分支。
+- 区域 UDP 在服务端跑通需要把 `llmessage` + 最小 `llviewerregion` 状态机抽出做独立进程（或 WASM-in-Node），这是路线 B 工程量的主要部分。
+- 短期仍建议走路线 A：PC/云主机上的原生 `sl-hybrid-viewer` 完成 SL 登录，Web 只连它的串流主机（已有 `--bind 0.0.0.0` + token）。
