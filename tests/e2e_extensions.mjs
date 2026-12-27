@@ -15,6 +15,18 @@ const buildDirIdx = args.indexOf('--build-dir');
 const buildDir = path.resolve(root, buildDirIdx >= 0 ? args[buildDirIdx + 1] : 'build');
 const hostBin = path.join(buildDir, 'native', 'webviewer-host');
 
+// Every host instance gets throw-away library / log / extension-data dirs so
+// SQLite state from a previous run can never leak into this one.
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wv-ext-e2e-'));
+function freshHostDirs() {
+  const run = fs.mkdtempSync(path.join(tmpRoot, 'host-'));
+  return {
+    library: path.join(run, 'library'),
+    logs: path.join(run, 'ext-logs'),
+    data: path.join(run, 'ext-data'),
+  };
+}
+
 const failures = [];
 function check(name, cond, detail = '') {
   console.log(`[${cond ? 'PASS' : 'FAIL'}] ${name}${detail ? ` — ${detail}` : ''}`);
@@ -53,12 +65,14 @@ async function waitDead(pid, ms = 1500) {
 
 async function startHost(extraArgs = []) {
   const port = await freePort();
+  const dirs = freshHostDirs();
   const child = spawn(hostBin, [
     '--pack', path.join(root, 'demo', 'coastal-demo.inrealm'),
     '--web-root', path.join(root, 'web'),
-    '--library', path.join(root, 'build', 'e2e-library'),
+    '--library', dirs.library,
     '--extensions', path.join(root, 'extensions'),
-    '--ext-log-dir', path.join(os.tmpdir(), 'wv-ext-e2e-logs'),
+    '--ext-log-dir', dirs.logs,
+    '--ext-data-dir', dirs.data,
     '--port', String(port),
     ...extraArgs,
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -217,6 +231,7 @@ try {
   const host2 = await startHost(['--token', SECRET]);
   check('second host (token mode) listening', host2.started);
   let mediaPid = 0;
+  let marketplacePid = 0;
   try {
     let g = await getJson(host2.base, '/api/extensions');
     check('token mode: GET /api/extensions without token -> 401', g.status === 401);
@@ -232,14 +247,36 @@ try {
     check('token mode: /ext proxy without token -> 401', g.status === 401);
     g = await getJson(host2.base, '/ext/media/now-playing', { 'X-WebViewer-Token': SECRET });
     check('token mode: /ext/media/now-playing -> playing', g.status === 200 && g.body.playing === true, JSON.stringify(g.body.title));
-  } finally {
+
+    // marketplace: listings + order -> Direct Delivery pipeline, sandbox mode
+    r = await post(host2.base, '/api/extensions/marketplace/enable', { 'X-WebViewer-Token': SECRET });
+    j = await r.json();
+    marketplacePid = (j.extension && j.extension.pid) || 0;
+    check('token mode: enable marketplace -> running', r.status === 200 && j.extension.state === 'running' && marketplacePid > 0);
+    g = await getJson(host2.base, '/ext/marketplace/summary', { 'X-WebViewer-Token': SECRET });
+    check('marketplace /summary -> 5 listings, 3 orders (2 delivered), all sandbox',
+      g.status === 200 && g.body.listings === 5 && g.body.orders === 3 && g.body.deliveredOrders === 2 &&
+      g.body.sandboxOrders === 3 && g.body.liveOrders === 0 && g.body.text === '5 件挂牌 · L$180–L$1600 · 3 笔订单（2 已投递）', JSON.stringify(g.body.text));
+    g = await getJson(host2.base, '/ext/marketplace/listings?maxPrice=400&sort=price_asc', { 'X-WebViewer-Token': SECRET });
+    check('marketplace /listings maxPrice+sort -> [180,240,360]', g.status === 200 && JSON.stringify(g.body.listings.map((l) => l.price)) === '[180,240,360]', JSON.stringify(g.body.listings && g.body.listings.map((l) => l.price)));
+    g = await getJson(host2.base, '/ext/marketplace/orders?status=delivered', { 'X-WebViewer-Token': SECRET });
+    const mktOrder = g.body.orders && g.body.orders[0];
+    check('marketplace delivered order has paidAt + deliveredAt + paymentRef',
+      g.status === 200 && g.body.total === 2 && mktOrder.status === 'delivered' && mktOrder.paidAt > 0 && mktOrder.deliveredAt > 0 && /^sandbox-pay-/.test(mktOrder.paymentRef), JSON.stringify(mktOrder && mktOrder.paymentRef));
+    g = await getJson(host2.base, '/ext/marketplace/deliveries?status=queued', { 'X-WebViewer-Token': SECRET });
+    check('marketplace queued Direct Delivery targets Received Items',
+      g.status === 200 && g.body.total === 1 && g.body.deliveries[0].folder === 'Received Items' && g.body.deliveries[0].method === 'direct_delivery', JSON.stringify(g.body.deliveries && g.body.deliveries[0].folder));
+    } finally {
     await stopHost(host2);
   }
   check('token-mode host shutdown killed media sidecar', await waitDead(mediaPid));
+  check('token-mode host shutdown killed marketplace sidecar', await waitDead(marketplacePid));
 } catch (err) {
   console.error('unexpected error:', err);
   failures.push('exception');
   try { await stopHost(host); } catch (_) { /* ignore */ }
+} finally {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
 
 console.log(failures.length === 0 ? '\nRESULT: PASS' : `\nRESULT: FAIL (${failures.join(', ')})`);

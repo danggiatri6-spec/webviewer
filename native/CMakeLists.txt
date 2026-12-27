@@ -33,4 +33,11 @@ if(WEBVIEWER_BUILD_TESTS)
     target_compile_options(webviewer_tests PRIVATE -Wall -Wextra)
   endif()
   add_test(NAME webviewer_tests COMMAND webviewer_tests)
+
+  # Python sidecar unit tests (extensions/_sdk + inventory/social/media/marketplace).
+  # Optional: only registered when a Python 3 interpreter is available.
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME extensions_unit COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/run_extension_tests.py)
+  endif()
 endif()

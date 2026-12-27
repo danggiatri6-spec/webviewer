@@ -44,21 +44,27 @@ webviewer-host (C++)
 | core.net | Host 协议 | `llmessage` 的本地替代（HTTP + WS `webviewer-player/1`） | 锁定 |
 | core.ui | HUD 与五大基础交互 | `llui` 子集（聊天/触碰/坐下/付款外壳） | 锁定 |
 | core.wallet | 沙盒钱包 | `economy` 本地模拟（非真实支付） | 锁定 |
-| ext `inventory` | 库存目录（只读） | `llinventory` / `llviewerinventory` | 可选，默认关闭 |
-| ext `social` | 好友与 IM 名录 | `llimview` / `llinstantmessage` / `llfloaterfriends` | 可选，默认**自启** |
-| ext `media` | 音频与媒体流 | `llaudio` / `media_plugins` / `llmediasettings` | 可选，默认关闭 |
-| ext `marketplace` | 市场商品目录（只读） | `llfloatermarketplace` / `economy` 浏览面 | 可选，默认关闭 |
+| ext `inventory` | 库存目录（只读，0.2.0 对齐 SL 库存模型） | `llinventory` / `llviewerinventory` / `llviewerinventoryfetch` | 可选，默认关闭 |
+| ext `social` | 好友与 IM 名录（0.2.0） | `llimview` / `llinstantmessage` / `llfloaterfriends` / `LLRelationship` | 可选，默认**自启** |
+| ext `media` | 音频与媒体流（0.2.0） | `llaudio` / `llprimitive/llmediaentry` / `LLStreamingAudio` | 可选，默认关闭 |
+| ext `marketplace` | 市场目录 + 订单 + Direct Delivery（0.2.0） | `llfloatermarketplace` / `economy` / `direct_delivery` | 可选，默认关闭 |
 | 暂不做扩展 | 登录网关、Caps/UDP 区域连接、Creator 构建发布、Dullahan/CEF 媒体插件、完整延迟渲染 | — | 仍属后端/原生路线或砍掉 |
 
-> 这 4 个演示扩展是**只读数据面侧车**（Python 标准库 `http.server`，无第三方依赖），用来说明扩展机制：真实接入 SL 时，把登录后的 session 交给对应扩展进程（或后端 BFF）即可替换数据来源，接口与启停语义不变。
+> 这 4 个扩展是**只读数据面侧车**（Python 标准库，无第三方依赖），0.2.0 起全部重构在共享 SDK `extensions/_sdk/wv_ext.py` + 每模块 `wv_<id>` 包 + 独立 SQLite 之上（见 §11）。真实接入 SL 时，把登录后的 session 交给对应扩展进程（或后端 BFF）即可替换数据来源，接口与启停语义不变。
 
 ## 3. 扩展目录与 `manifest.json`
 
 ```
 extensions/
+  _sdk/
+    wv_ext.py             # 共享运行库（webviewer-ext/1）
+    tests/test_wv_ext.py
   inventory/
     manifest.json
-    main.py          # entry：.py / .sh / 可执行文件
+    main.py               # 薄入口：定位 _sdk → 打开 service → 交给 wv_ext
+    wv_inventory/         # __init__ model seed store service api
+    tests/test_inventory.py
+    README.md
 ```
 
 示例（`extensions/inventory/manifest.json`）：
@@ -68,9 +74,9 @@ extensions/
   "manifestVersion": 1,
   "id": "inventory",
   "name": "库存目录",
-  "version": "0.1.0",
-  "description": "只读库存与文件夹浏览（对应 viewer 的 llinventory / llviewerinventory）。",
-  "slModules": ["llinventory", "llviewerinventory"],
+  "version": "0.2.0",
+  "description": "SL 库存模型（文件夹树 / 物品 / 权限 / 出售信息 / 当前穿着），只读浏览（对应 llinventory / llviewerinventory / llviewerinventoryfetch）。",
+  "slModules": ["llinventory", "llviewerinventory", "llviewerinventoryfetch"],
   "permissions": ["inventory.read"],
   "entry": "main.py",
   "autostart": false
@@ -100,7 +106,7 @@ extensions/
 |---|---|---|
 | 扫描（`init`） | 遍历 `extensions/`（按目录名排序），读取并校验 `manifest.json`，跳过无清单目录和隐藏目录；创建日志目录（`--ext-log-dir` / `$XDG_RUNTIME_DIR/webviewer-ext` / `/tmp/webviewer-ext-<uid>`） | `stopped` / `invalid` |
 | 自启（`autostart`） | 对 `autostart: true` 的扩展执行 enable；失败只记日志，不阻塞宿主启动 | `running` / `failed` |
-| **启用**（`enable`） | ① 选随机回环端口 + 生成 16 字节随机 token；② `fork()`，子进程 `setsid()`（新会话、新进程组）、stdin→`/dev/null`、stdout/stderr→`extensions-log/<id>.log`（0600）、`chdir(ext dir)`；③ 注入环境变量 `WV_EXT_ID` / `WV_EXT_PORT` / `WV_EXT_TOKEN` / `WV_EXT_DIR` / `WV_EXT_VERSION` / `WV_EXT_API=webviewer-ext/1`；④ `execvp`（不经 shell）；⑤ 最长 6 s 轮询 `GET /health`（带 `X-WV-Ext-Token`），要求 `200` 且 JSON `{"ok":true,"id":"<id>"}` | `starting` → `running`（记录 `pid/port`）；超时→杀进程组→`failed` + `health_timeout`；进程提前退出→`failed` + `startup_failed` |
+| **启用**（`enable`） | ① 选随机回环端口 + 生成 16 字节随机 token；② `fork()`，子进程 `setsid()`（新会话、新进程组）、stdin→`/dev/null`、stdout/stderr→`extensions-log/<id>.log`（0600）、`chdir(ext dir)`；③ 注入环境变量 `WV_EXT_ID` / `WV_EXT_PORT` / `WV_EXT_TOKEN` / `WV_EXT_DIR` / `WV_EXT_VERSION` / `WV_EXT_API=webviewer-ext/1` / `WV_EXT_DATA_DIR`，并把 `extensions/_sdk` 前置进 `PYTHONPATH`；④ `execvp`（不经 shell）；⑤ 最长 6 s 轮询 `GET /health`（带 `X-WV-Ext-Token`），要求 `200` 且 JSON `{"ok":true,"id":"<id>"}` | `starting` → `running`（记录 `pid/port`）；超时→杀进程组→`failed` + `health_timeout`；进程提前退出→`failed` + `startup_failed` |
 | **禁用**（`disable`，点灭） | 对**进程组** `kill(-pid, SIGTERM)`（`setsid` 失败时退回 `kill(pid)`）→ 最多等 1.5 s 用 `waitpid(WNOHANG)` 回收 → 仍存活则 `kill(-pid, SIGKILL)` → 阻塞 `waitpid` 回收 → 再补一发 `kill(-pid, SIGKILL)` 清掉组长先退后留下的同组孤儿。记录 `lastPid`、`lastSignal`（`SIGTERM`/`SIGKILL`）、`lastExitCode` | `stopped`；代理 `/ext/<id>/*` 立即返回 `503 extension_not_running` |
 | **重启**（`restart`） | 先按 disable 杀掉旧进程组，再按 enable 拉起新进程（PID 必然变化） | `running`（新 PID） |
 | **崩溃检测**（`poll`） | `waitpid(pid, WNOHANG)` 发现组长自行退出：清掉同组残留，记录退出码 | `crashed`（可再次打开开关重生） |
@@ -137,9 +143,10 @@ extensions/
 命令行：
 
 ```
---extensions <dir>   扩展目录（默认 $WEBVIEWER_EXTENSIONS，或 <web-root>/../extensions 若存在）
---no-extensions      完全关闭扩展运行时（只有核心模块）
---ext-log-dir <dir>  扩展进程 stdout/stderr 日志目录（默认 $XDG_RUNTIME_DIR/webviewer-ext 或 /tmp/webviewer-ext-<uid>）
+--extensions <dir>    扩展目录（默认 $WEBVIEWER_EXTENSIONS，或 <web-root>/../extensions 若存在）
+--no-extensions       完全关闭扩展运行时（只有核心模块）
+--ext-log-dir <dir>   扩展进程 stdout/stderr 日志目录（默认 $XDG_RUNTIME_DIR/webviewer-ext 或 /tmp/webviewer-ext-<uid>）
+--ext-data-dir <dir>  扩展持久化数据根目录（默认 $XDG_DATA_HOME/webviewer/ext-data 或 ~/.local/share/webviewer/ext-data；宿主为每个扩展创建 <dir>/<id> 0700）
 ```
 
 ## 7. 扩展进程约定
@@ -154,17 +161,19 @@ extensions/
 | `WV_EXT_DIR` | 扩展目录绝对路径（进程 cwd 也是它） |
 | `WV_EXT_VERSION` | manifest 版本 |
 | `WV_EXT_API` | 固定 `webviewer-ext/1` |
+| `WV_EXT_DATA_DIR` | 本扩展专属持久化目录（宿主创建，0700）；缺省时 SDK 回退到 `$XDG_DATA_HOME/webviewer/ext-data/<id>` |
+| `PYTHONPATH` | 宿主把 `extensions/_sdk` 前置其中，扩展可直接 `from wv_ext import ...` |
 
 必须实现 `GET /health` → `200 application/json` 且响应体 `{"ok": true, "id": "<扩展 id>", "summary": "<一句话摘要，可省略>"}`。面板在扩展运行时会通过 `/ext/<id>/health` 取 `summary` 显示「接口已连通：…」。
 
-演示扩展的接口：
+0.2.0 各扩展接口（均含 SDK 的 `/health` 与 `/summary`；完整字段见各模块 `README.md`）：
 
 | 扩展 | 接口 |
-|---|---|
-| `inventory` | `/health` · `/summary` · `/items?folder=&q=` |
-| `social` | `/health` · `/summary` · `/friends?online=1` · `/groups` |
-| `media` | `/health` · `/summary` · `/streams` · `/now-playing` |
-| `marketplace` | `/health` · `/summary` · `/listings?q=&maxPrice=` |
+| --- | --- |
+| `inventory` | `/tree` · `/folders/<id\|名称>` · `/items?folder=&q=&type=&assetType=&worn=&limit=&offset=` · `/items/<id>` · `/search?q=` · `/worn` |
+| `social` | `/friends?online=&q=` · `/friends/<id>` · `/groups?q=` · `/groups/<id>` · `/ims?kind=&unread=` · `/ims/<id>` |
+| `media` | `/streams?kind=&parcel=&q=` · `/streams/<id>` · `/now-playing` |
+| `marketplace` | `/listings?q=&minPrice=&maxPrice=&category=&status=&sort=` · `/listings/<id>` · `/orders?status=&mode=&listingId=&buyer=` · `/orders/<id>` · `/deliveries?status=&orderId=&mode=` · `/deliveries/<id>` |
 
 ## 8. 前端面板（Edge 扩展管理页风格）
 
@@ -180,15 +189,50 @@ extensions/
 
 ```bash
 cmake --build build
-ctest --test-dir build --output-on-failure            # 新增 2 个 ModuleManager 单测
-timeout 90 node tests/e2e_extensions.mjs              # 扩展协议 e2e（48 项断言）
-timeout 420 python3 tests/browser_e2e.py --mode both  # 含面板交互 + 截图（host & standalone）
+ctest --test-dir build --output-on-failure            # webviewer_tests (326 checks) + extensions_unit (5 suites, 62 tests)
+timeout 90 node tests/e2e_extensions.mjs              # 扩展协议 e2e（56 项断言）
+timeout 420 python3 tests/browser_e2e.py --mode both  # 含面板交互 + 截图（host & standalone，每次运行使用全新临时目录）
 ```
 
 - 单测 `module_manager_manifest_validation_and_core_lock`：8 个目录的扫描结果（含路径穿越、绝对路径、`required:true`、非法 id、重复 id、坏 JSON、无清单目录），核心模块锁定，未知 id 拒绝。
 - 单测 `module_manager_enable_running_disable_kills_process`：真实拉起 Python 侧车 → `/health` 200 → token 校验（缺 token 401）→ 幂等 enable → disable 后 `kill(pid,0)` 返回 `ESRCH`、记录 `lastPid/lastSignal` → 重新 enable 得到新 PID → 绕过宿主 `SIGKILL` 后 `poll()` 报 `crashed` → `shutdown()` 杀干净 → 入口立即退出的扩展报 `startup_failed` 且退出码为 3。
-- 协议 e2e `tests/e2e_extensions.mjs`：清单/自启/核心锁定 400；enable 后 PID 存活、代理 `/health` 与查询参数转发；直连扩展端口无 token → 401；disable 后进程死亡、代理 503、`lastPid` 与 `SIGTERM` 记录；重启 social 换新 PID 且旧 PID 死亡；宿主 SIGTERM 退出时所有侧车被杀；`--token` 模式下 `/api/extensions`、`POST`、`/ext/*` 均要求宿主 token。
-- 浏览器 e2e：HUD 徽标 `1/4`；面板 7 个核心（无开关）+ 4 张扩展卡；social 自动运行且摘要经代理显示；打开 inventory 开关 → 卡片 `运行中 · PID n · port`、进程真实存活（`os.kill(pid,0)`）、摘要「8 件物品 · 4 个文件夹」、徽标 `2/4`；关闭开关 → `已关闭 · 原 PID n 已终止（SIGTERM · 退出码 143）`、进程真实消失、徽标回到 `1/4`；关闭面板后无控制台报错；standalone 模式显示提示与 7 个锁定核心。
+- 协议 e2e `tests/e2e_extensions.mjs`（56 项断言，每次启动宿主使用临时 `--library` / `--ext-log-dir` / `--ext-data-dir`）：清单/自启/核心锁定 400；enable 后 PID 存活、代理 `/health` 与查询参数转发（inventory 新种子 `15 个文件夹 · 22 件物品 · 5 件穿着中`、`/items?folder=Objects` 3 件、`/worn` 5 件、`/folders/Objects`）；直连扩展端口无 token → 401；disable 后进程死亡、代理 503、`lastPid` 与 `SIGTERM` 记录；重新 enable 换新 PID 且 SQLite 数据保留（仍 22 件、5 穿着）；重启 social 换新 PID 且旧 PID 死亡、`/friends?online=1` → 3；宿主 SIGTERM 退出时所有侧车被杀；`--token` 模式下 `/api/extensions`、`POST`、`/ext/*` 均要求宿主 token，media `/now-playing` playing，marketplace `/summary`（5 挂牌 · 3 订单 2 已投递 · sandbox）、`/listings?maxPrice=400&sort=price_asc` → [180,240,360]、已投递订单带 `paidAt/deliveredAt/paymentRef`、排队投递指向 `Received Items`。
+- 扩展单测 `tests/run_extension_tests.py`（`ctest` 的 `extensions_unit`，5 套件 62 例）：SDK（`open_sqlite` 的 WAL/NORMAL/busy_timeout、路由与 400/404/405、`q_int/q_flag/json_body`）、inventory 19、social 12、media 11、marketplace 17（详见 §11）。
+- 浏览器 e2e：每次运行创建独立临时 `--library` / `--ext-log-dir` / `--ext-data-dir` 并在结束时删除（扩展已有持久化 SQLite，避免上次回归的库存/好友/播放状态污染断言）；HUD 徽标 `1/4`；面板 7 个核心（无开关）+ 4 张扩展卡；social 自动运行且摘要「5 位好友（3 在线）· 2 个群」经代理显示；打开 inventory 开关 → 卡片 `运行中 · PID n · port`、进程真实存活（`os.kill(pid,0)`）、摘要「15 个文件夹 · 22 件物品 · 5 件穿着中」、徽标 `2/4`；关闭开关 → `已关闭 · 原 PID n 已终止（SIGTERM · 退出码 143）`、进程真实消失、徽标回到 `1/4`；关闭面板后无控制台报错；standalone 模式显示提示与 7 个锁定核心。
+
+## 11. 模块重构规范（0.2.0）
+
+扩展从「单文件 `http.server` 演示脚本」重构为可复用模块，四个模块同一套骨架：
+
+```
+extensions/
+  _sdk/wv_ext.py             # 共享运行库
+  <id>/main.py               # 薄入口（<60 行）：把 ../_sdk 加入 sys.path → 打开 service → build_app().run()
+  <id>/wv_<id>/model.py      # SL 领域模型（dataclass + validate + to_dict + 状态机）
+  <id>/wv_<id>/seed.py       # 默认库（首次启动播种一次）
+  <id>/wv_<id>/store.py      # SQLite 持久化 <id>.sqlite3（全部经 open_sqlite → WAL）
+  <id>/wv_<id>/service.py    # 业务规则 + RLock 串行化 + 可注入 clock
+  <id>/wv_<id>/api.py        # 路由（/health、/summary 由 SDK 提供）
+  <id>/tests/test_<id>.py    # unittest，自带临时数据目录
+  <id>/README.md
+```
+
+### 11.1 `wv_ext.py`（共享 SDK）
+
+- `open_sqlite(path)`：所有扩展数据库统一开启 `PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`、`PRAGMA busy_timeout=5000`，并设置 `sqlite3.Row`。侧车随时可能被宿主的 SIGTERM/SIGKILL 终止，WAL 让强杀后的 `-wal` 可恢复、避免锁库或半写损坏；marketplace 连接另开 `PRAGMA foreign_keys=ON`。
+- `ExtensionApp`：`GET /health`（`{ok,id,version,api,summary}`）、`GET /summary`、`<param>` 路由、`Request.q/q_flag/q_int/json_body`、`ApiError` → `{"error","message"}`（400/401/404/405/500）、token 校验（`X-WV-Ext-Token`）、SIGTERM/SIGINT 干净退出。
+- 数据目录：`WV_EXT_DATA_DIR`（宿主按 `<ext-data-dir>/<id>` 创建，0700）；缺省回退 `$XDG_DATA_HOME/webviewer/ext-data/<id>` 或 `~/.local/share/webviewer/ext-data/<id>`。
+
+### 11.2 模块对照
+
+| 模块 | 对齐的 SL 语义 | 种子数据 | 单测 |
+| --- | --- | --- | --- |
+| `inventory` | `LLPermissions`（五组掩码 + `fix()` 生效权限：owner=base&owner；everyone 永不含 modify；nextOwner=base&nextOwner）、`LLAssetType`/`LLInventoryType`/`LLFolderType` 数值、`LLSaleInfo`、物品 flags/subtype | 15 文件夹（root→13 子目录 + Outfits/Current Outfit）、22 物品、5 件当前穿着 | 19 |
+| `social` | `LLRelationship` 好友权限位（seeOnline/seeOnMap/modifyObjects）、群组角色、`LLIMModel` 会话（未读、最后一条消息、置顶排序） | 5 好友（3 在线）、2 群、3 条 IM 会话（3 未读） | 12 |
+| `media` | `LLParcel::getMusicURL`（parcel_audio）、`LLMediaEntry`（media_on_prim：home URL、auto play/loop/scale/zoom、controls=standard/mini、尺寸）、`LLStreamingAudio` 单流播放 | 3 条流（2 parcel + 1 prim）、s-001 播放中（`elapsedSec` 按 `started_at` 实时算，重启续播） | 11 |
+| `marketplace` | 挂牌 + **下单→扣款→Direct Delivery 投递到 `Received Items`**：`orders`（status 状态机 `ORDER_FLOW`、`paid_at`、`payment_ref`、`delivered_at`）与 `deliveries`（method、folder、attempts、`inventory_item_id`、error）；两表均带 `mode`（`sandbox`/`live`）+ CHECK 约束，`live` 订单必须显式交易号 | 5 挂牌（L$180–1600）、3 笔 sandbox 订单（2 已投递、1 已扣款待投递）、3 条投递记录（2 delivered、1 queued） | 17 |
+
+> marketplace 目前只暴露只读查询；状态机与 `Delivery.mark_delivered/mark_failed` 已在模型层实现并有单测，后续开放写接口（下单/扣款/投递）时直接复用。
 
 ## 10. 后续可扩展方向
 

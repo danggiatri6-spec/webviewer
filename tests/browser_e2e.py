@@ -19,9 +19,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -251,14 +253,21 @@ async def run(args) -> int:
     host_proc = None
     static_proc = None
     urls: dict[str, str] = {}
+    # Fresh throw-away dirs per run: extensions now persist SQLite state (inventory,
+    # social, media, marketplace), so a shared library/ext-data dir would let a
+    # previous run leak items, friends or playback state into this one.
+    run_tmp = Path(tempfile.mkdtemp(prefix="wv-browser-e2e-"))
     try:
         if "host" in modes:
             port = free_port()
-            lib_dir = ROOT / "build" / "e2e-library"
+            lib_dir = run_tmp / "library"
+            ext_log_dir = run_tmp / "ext-logs"
+            ext_data_dir = run_tmp / "ext-data"
             host_proc = subprocess.Popen(
                 [str(host_bin), "--pack", str(ROOT / "demo" / "coastal-demo.inrealm"),
                  "--web-root", str(ROOT / "web"), "--library", str(lib_dir), "--port", str(port),
-                 "--extensions", str(ROOT / "extensions"), "--ext-log-dir", str(ROOT / "build" / "e2e-ext-logs")],
+                 "--extensions", str(ROOT / "extensions"), "--ext-log-dir", str(ext_log_dir),
+                 "--ext-data-dir", str(ext_data_dir)],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
             line = host_proc.stdout.readline()
@@ -318,6 +327,9 @@ async def run(args) -> int:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                if proc.stdout is not None:
+                    proc.stdout.close()
+        shutil.rmtree(run_tmp, ignore_errors=True)
 
     print("RESULT:", "PASS" if not failures else f"FAIL ({', '.join(failures)})")
     return 0 if not failures else 1
