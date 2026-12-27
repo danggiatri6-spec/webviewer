@@ -201,9 +201,12 @@ const char* statusText(int status)
     case 400: return "Bad Request";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
+    case 409: return "Conflict";
     case 413: return "Payload Too Large";
     case 426: return "Upgrade Required";
     case 500: return "Internal Server Error";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
     default: return "Error";
     }
 }
@@ -253,6 +256,8 @@ Host::~Host()
 void Host::stop()
 {
     stop_.store(true);
+    // Extension sidecars live in their own process groups; never leave them behind.
+    modules_.shutdown();
     for (auto& c : clients_) {
         if (c.fd >= 0) {
             close(c.fd);
@@ -383,6 +388,20 @@ bool Host::start(const HostOptions& options, std::string& out_error)
     setNonBlocking(listen_fd_);
     stop_.store(false);
     running_ = true;
+
+    // Edge-extension-style optional modules: scan, validate, start autostart ones.
+    if (!options_.extensions_dir.empty()) {
+        std::string eerr;
+        if (!modules_.init(options_.extensions_dir, options_.ext_log_dir, eerr)) {
+            std::fprintf(stderr, "[host] extensions unavailable (%s): continuing with core modules only\n", eerr.c_str());
+        } else {
+            modules_.autostart();
+            if (options_.verbose) {
+                std::fprintf(stderr, "[host] extensions: %zu loaded from %s\n", modules_.size(),
+                             modules_.extensionsDir().c_str());
+            }
+        }
+    }
     return true;
 }
 
@@ -456,6 +475,7 @@ int Host::run()
 void Host::tick(float dt)
 {
     if (dt <= 0.0f || dt > 1.0f) dt = 1.0f / 30.0f;
+    modules_.poll();
     server_time_ms_ += static_cast<double>(dt) * 1000.0;
     world_.step(dt);
     broadcastState();
@@ -601,14 +621,17 @@ bool Host::tokenAuthorized(const std::string& header_token, const std::string& q
 
 Host::HttpResponse Host::routeHttp(const HttpRequest& req)
 {
-    if (req.method != "GET" && req.method != "HEAD") {
-        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only\"}");
+    const bool isExtensionsPath = req.path == "/api/extensions" || startsWith(req.path, "/api/extensions/");
+    if (req.method != "GET" && req.method != "HEAD" && !(req.method == "POST" && isExtensionsPath)) {
+        return jsonResponse(405, "{\"error\":\"method_not_allowed\",\"message\":\"Player mode is read-only (only /api/extensions/* accepts POST)\"}");
     }
-    if (startsWith(req.path, "/api/") || startsWith(req.path, "/assets/")) {
+    if (startsWith(req.path, "/api/") || startsWith(req.path, "/assets/") || startsWith(req.path, "/ext/")) {
         const auto th = req.headers.find("x-webviewer-token");
         const std::string hdr = th != req.headers.end() ? th->second : std::string();
         if (!tokenAuthorized(hdr, req.query)) return jsonResponse(401, "{\"error\":\"unauthorized\"}");
     }
+    if (isExtensionsPath) return handleExtensionApi(req);
+    if (startsWith(req.path, "/ext/")) return proxyExtension(req);
     if (req.path == "/favicon.ico") {
         HttpResponse r;
         r.status = 204;
@@ -670,6 +693,114 @@ Host::HttpResponse Host::routeHttp(const HttpRequest& req)
         return jsonResponse(404, "{\"error\":\"not_found\"}");
     }
     return serveStatic(req.path);
+}
+
+// ---- Edge-extension-style module control API ----
+// GET  /api/extensions                    -> locked core modules + extension inventory
+// POST /api/extensions/<id>/enable        -> spawn process group, wait for /health
+// POST /api/extensions/<id>/disable       -> SIGTERM/SIGKILL process group, "点灭即杀"
+// POST /api/extensions/<id>/restart       -> kill process group then spawn again
+Host::HttpResponse Host::handleExtensionApi(const HttpRequest& req)
+{
+    if (req.path == "/api/extensions" || req.path == "/api/extensions/") {
+        if (req.method != "GET" && req.method != "HEAD") {
+            return jsonResponse(405, "{\"error\":\"method_not_allowed\"}");
+        }
+        return jsonResponse(200, modules_.listJson().dump());
+    }
+    if (req.method != "POST") {
+        return jsonResponse(405, "{\"error\":\"method_not_allowed\"}");
+    }
+    const std::string rest = req.path.substr(std::strlen("/api/extensions/"));
+    const size_t slash = rest.find('/');
+    if (slash == std::string::npos) return jsonResponse(404, "{\"error\":\"not_found\"}");
+    const std::string id = rest.substr(0, slash);
+    const std::string action = rest.substr(slash + 1);
+    bool id_shape_ok = !id.empty() && id.size() <= 40;
+    for (char c : id) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        if (!ok) id_shape_ok = false;
+    }
+    if (!id_shape_ok || (action != "enable" && action != "disable" && action != "restart")) {
+        return jsonResponse(404, "{\"error\":\"not_found\"}");
+    }
+
+    std::string err_code;
+    bool ok = false;
+    if (action == "enable") {
+        ok = modules_.enable(id, err_code);
+    } else if (action == "disable") {
+        ok = modules_.disable(id, err_code);
+    } else {
+        ok = modules_.restart(id, err_code);
+    }
+
+    json::Value out = json::Value::objectValue();
+    out["ok"] = json::Value::booleanValue(ok);
+    out["id"] = json::Value::stringValue(id);
+    out["action"] = json::Value::stringValue(action);
+    const json::Value st = modules_.statusJson(id);
+    if (!st.isNull()) out["extension"] = st;
+
+    if (ok) {
+        return jsonResponse(200, out.dump());
+    }
+    out["error"] = json::Value::stringValue(err_code);
+    std::string detail = err_code;
+    if (!st.isNull()) {
+        if (const json::Value* e = st.find("lastError"); e && e->isString() && !e->string.empty()) detail = e->string;
+    }
+    out["message"] = json::Value::stringValue(detail);
+    int status = 500;
+    if (err_code == "unknown_extension") status = 404;
+    else if (err_code == "core_module_locked" || err_code == "invalid_manifest") status = 400;
+    else if (err_code == "already_running") status = 409;
+    return jsonResponse(status, out.dump());
+}
+
+// Reverse proxy for extension HTTP endpoints: the browser only ever talks to
+// the host (/ext/<id>/...); the host injects the per-extension secret token.
+Host::HttpResponse Host::proxyExtension(const HttpRequest& req)
+{
+    const std::string rest = req.path.substr(std::strlen("/ext/"));
+    const size_t slash = rest.find('/');
+    const std::string id = slash == std::string::npos ? rest : rest.substr(0, slash);
+    const std::string sub = slash == std::string::npos ? std::string("/") : rest.substr(slash);
+    if (!ModuleManager::isValidExtensionId(id) || modules_.isCoreModule(id)) {
+        return jsonResponse(404, "{\"error\":\"unknown_extension\"}");
+    }
+    if (!modules_.hasExtension(id)) {
+        return jsonResponse(404, "{\"error\":\"unknown_extension\",\"id\":\"" + id + "\"}");
+    }
+    const int port = modules_.portOf(id);
+    if (port <= 0 || !modules_.isRunning(id)) {
+        return jsonResponse(503, "{\"error\":\"extension_not_running\",\"id\":\"" + id + "\",\"state\":\"" +
+                                     modules_.stateOf(id) + "\"}");
+    }
+    std::string target = sub;
+    if (!req.query.empty()) target += "?" + req.query;
+
+    std::vector<std::pair<std::string, std::string>> headers;
+    headers.emplace_back("X-WV-Ext-Token", modules_.tokenOf(id));
+    if (const auto it = req.headers.find("content-type"); it != req.headers.end() && it->second.size() <= 128) {
+        headers.emplace_back("Content-Type", it->second);
+    }
+    headers.emplace_back("Accept", "application/json");
+
+    SimpleHttpResponse mr;
+    std::string ep_err;
+    const std::string fwd_method = req.method == "HEAD" ? std::string("GET") : req.method;
+    if (!loopbackHttpRequest(port, fwd_method, target, headers, req.body, mr, ep_err, 3000)) {
+        std::string body = "{\"error\":\"extension_unreachable\",\"id\":\"" + id + "\",\"message\":\"" + ep_err + "\"}";
+        return jsonResponse(502, body);
+    }
+    HttpResponse r;
+    r.status = mr.status;
+    r.content_type = mr.content_type.empty() ? "application/json; charset=utf-8" : mr.content_type;
+    r.body = std::move(mr.body);
+    r.extra_headers.emplace_back("Cache-Control", "no-store");
+    r.extra_headers.emplace_back("X-WebViewer-Extension", id);
+    return r;
 }
 
 Host::HttpResponse Host::serveStatic(const std::string& path)

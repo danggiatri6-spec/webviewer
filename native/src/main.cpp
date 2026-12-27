@@ -38,6 +38,10 @@ void printUsage(const char* argv0)
         "  --spawn <x,y[,yaw]> explicit spawn point in region-local meters (default: auto, scene centre)\n"
         "  --interactions <f>  interaction sidecar JSON (touch/seat/pay); default: <pack>.interactions.json if present\n"
         "  --token <t>         require a shared token on /api, /assets and /ws (auto-generated for non-loopback --bind)\n"
+        "  --extensions <dir>  Edge-extension-style optional SL modules directory\n"
+        "                      (default: $WEBVIEWER_EXTENSIONS or <web-root>/../extensions if present; empty = none)\n"
+        "  --no-extensions     disable the extension runtime entirely (core modules only)\n"
+        "  --ext-log-dir <d>   where extension process logs go (default: $XDG_RUNTIME_DIR/webviewer-ext or /tmp)\n"
         "  --verbose           log connection events to stderr\n"
         "  --help              show this help\n",
         argv0);
@@ -77,6 +81,19 @@ std::string defaultWebRoot(const char* argv0)
     return std::string();
 }
 
+std::string defaultExtensionsDir(const std::string& web_root)
+{
+    if (const char* env = std::getenv("WEBVIEWER_EXTENSIONS"); env && *env) return env;
+    if (!web_root.empty()) {
+        namespace fs = std::filesystem;
+        const fs::path cand = fs::path(web_root).parent_path() / "extensions";
+        std::error_code ec;
+        if (fs::is_directory(cand, ec)) return cand.string();
+    }
+    if (dirExists("extensions")) return "extensions";
+    return std::string();
+}
+
 bool parseSpawn(const std::string& spec, wv::HostOptions& opts, std::string& err)
 {
     float vals[3] = {0.0f, 0.0f, 0.0f};
@@ -113,6 +130,7 @@ int main(int argc, char** argv)
     wv::HostOptions opts;
     opts.library_root = defaultLibraryRoot();
     opts.web_root = defaultWebRoot(argv[0]);
+    bool extensions_dir_explicit = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -154,6 +172,14 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "error: --token must not be empty\n");
                 return 2;
             }
+        } else if (arg == "--extensions") {
+            opts.extensions_dir = needValue("--extensions");
+            extensions_dir_explicit = true;
+        } else if (arg == "--no-extensions") {
+            opts.extensions_dir.clear();
+            extensions_dir_explicit = true;
+        } else if (arg == "--ext-log-dir") {
+            opts.ext_log_dir = needValue("--ext-log-dir");
         } else if (arg == "--verbose") {
             opts.verbose = true;
         } else {
@@ -172,6 +198,8 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if (!extensions_dir_explicit) opts.extensions_dir = defaultExtensionsDir(opts.web_root);
+
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);
     std::signal(SIGPIPE, SIG_IGN);
@@ -186,6 +214,12 @@ int main(int argc, char** argv)
     const std::string display_host = opts.bind_address == "0.0.0.0" ? "127.0.0.1" : opts.bind_address;
     std::printf("webviewer-host listening on http://%s:%d (scene=%s, title=\"%s\", player-mode=read-only)\n",
                 display_host.c_str(), host.port(), host.scene().sceneId().c_str(), host.scene().title().c_str());
+    if (host.modules().size() > 0) {
+        const wv::json::Value extList = host.modules().listJson();
+        const wv::json::Value* running = extList.find("runningCount");
+        std::printf("extensions: %zu installed from %s (running: %d)\n", host.modules().size(),
+                    host.modules().extensionsDir().c_str(), running ? static_cast<int>(running->num()) : 0);
+    }
     if (!host.authToken().empty()) {
         std::printf("auth token required for API/assets/ws: http://%s:%d/?token=%s\n", display_host.c_str(), host.port(),
                     host.authToken().c_str());

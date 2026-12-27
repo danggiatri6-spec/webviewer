@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "id": "inventory",
+  "name": "库存目录",
+  "version": "0.1.0",
+  "description": "只读库存与文件夹浏览（对应 viewer 的 llinventory / llviewerinventory）。",
+  "slModules": ["llinventory", "llviewerinventory"],
+  "permissions": ["inventory.read"],
+  "entry": "main.py",
+  "autostart": false
+}

@@ -4,6 +4,7 @@
 #include "webviewer/heightmap.h"
 #include "webviewer/interactions.h"
 #include "webviewer/json.h"
+#include "webviewer/module_manager.h"
 #include "webviewer/player_world.h"
 #include "webviewer/scene.h"
 #include "webviewer/ws.h"
@@ -23,6 +24,9 @@
 #include <limits>
 #include <string>
 #include <vector>
+
+#include <signal.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -755,6 +759,185 @@ TEST(player_world_sit_and_stand)
     CHECK(fpworld.sitAt(10.0f, 10.0f, 0.0f, 0.0f, 0.85f, "inside", err));
     CHECK(fpworld.standUp());
 }
+
+// ---------------------------------------------------------------------------
+// Edge-extension-style module manager: manifest validation + real lifecycle.
+// ---------------------------------------------------------------------------
+
+TEST(module_manager_manifest_validation_and_core_lock)
+{
+    const fs::path root = makeTempDir("ext_scan");
+    const fs::path exts = root / "extensions";
+    auto writeExt = [&](const std::string& dirName, const std::string& manifest, const std::string& entry,
+                        const std::string& content) {
+        fs::create_directories(exts / dirName);
+        std::ofstream(exts / dirName / "manifest.json") << manifest;
+        if (!entry.empty()) std::ofstream(exts / dirName / entry) << content;
+    };
+    writeExt("good", R"({"manifestVersion":1,"id":"good","name":"Good","version":"1.0.0","entry":"main.py","permissions":["a.read"],"slModules":["llfoo"],"autostart":false})",
+             "main.py", "import time\ntime.sleep(60)\n");
+    writeExt("escape", R"({"id":"escape","name":"Esc","version":"1","entry":"../good/main.py"})", "", "");
+    writeExt("abs", R"({"id":"abspath","name":"Abs","version":"1","entry":"/etc/passwd"})", "", "");
+    writeExt("req", R"({"id":"reqmod","name":"Req","version":"1","entry":"main.py","required":true})", "main.py", "pass\n");
+    writeExt("badid", R"({"id":"Bad ID","name":"B","version":"1","entry":"main.py"})", "main.py", "pass\n");
+    writeExt("dup1", R"({"id":"dup","name":"Dup1","version":"1","entry":"main.py"})", "main.py", "pass\n");
+    writeExt("dup2", R"({"id":"dup","name":"Dup2","version":"1","entry":"main.py"})", "main.py", "pass\n");
+    writeExt("badjson", "{not json", "", "");
+    fs::create_directories(exts / "notanext"); // no manifest.json -> ignored
+
+    wv::ModuleManager mm;
+    std::string err;
+    CHECK(mm.init(exts.string(), (root / "logs").string(), err));
+    CHECK(err.empty());
+    CHECK(mm.size() == 8); // good, escape, abs, req, badid, dup1, dup2, badjson
+    CHECK(mm.hasExtension("good"));
+    CHECK(mm.stateOf("good") == "stopped");
+    CHECK(!mm.hasExtension("escape"));
+    CHECK(!mm.hasExtension("abspath"));
+    CHECK(!mm.hasExtension("reqmod"));
+    CHECK(!mm.hasExtension("dup2")); // duplicate id kept as invalid, not indexed
+    CHECK(mm.hasExtension("dup"));
+
+    const wv::json::Value list = mm.listJson();
+    const wv::json::Value* ext = list.find("extensions");
+    CHECK(ext && ext->isArray() && ext->array.size() == 8);
+    int invalidCount = 0;
+    for (const auto& e : ext->array) {
+        if (e.find("state") && e.find("state")->text() == "invalid") {
+            ++invalidCount;
+            CHECK(e.find("valid") && !e.find("valid")->flag());
+        }
+    }
+    CHECK(invalidCount == 6);
+    const wv::json::Value* core = list.find("core");
+    CHECK(core && core->isArray() && core->array.size() == 7);
+    CHECK(list.find("runningCount") && list.find("runningCount")->num() == 0);
+
+    // Mandatory modules are embedded and locked: enable/disable/restart all refuse.
+    CHECK(mm.isCoreModule("core.scene"));
+    CHECK(mm.isCoreModule("core.wallet"));
+    CHECK(!mm.isCoreModule("good"));
+    CHECK(!mm.disable("core.scene", err) && err == "core_module_locked");
+    CHECK(!mm.enable("core.scene", err) && err == "core_module_locked");
+    CHECK(!mm.restart("core.wallet", err) && err == "core_module_locked");
+    CHECK(!mm.enable("nope", err) && err == "unknown_extension");
+    CHECK(!mm.disable("nope", err) && err == "unknown_extension");
+    CHECK(!mm.enable("reqmod", err) && err == "unknown_extension");
+    CHECK(!mm.enable("Bad ID", err) && err == "unknown_extension");
+
+    // A manifest without an autostart flag stays stopped after autostart().
+    mm.autostart();
+    CHECK(mm.stateOf("good") == "stopped");
+}
+
+TEST(module_manager_enable_running_disable_kills_process)
+{
+    if (access("/usr/bin/python3", X_OK) != 0 && access("/usr/local/bin/python3", X_OK) != 0) {
+        std::printf("  (skipped: python3 not found)\n");
+        return;
+    }
+    const fs::path root = makeTempDir("ext_life");
+    const fs::path extDir = root / "extensions" / "mini";
+    fs::create_directories(extDir);
+    {
+        std::ofstream(extDir / "manifest.json") << R"({"manifestVersion":1,"id":"mini","name":"Mini","version":"0.1.0","entry":"main.py","autostart":false})";
+        std::ofstream(extDir / "main.py") <<
+            "import json, os\n"
+            "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "class H(BaseHTTPRequestHandler):\n"
+            "    def log_message(self, *a): pass\n"
+            "    def do_GET(self):\n"
+            "        if self.headers.get('X-WV-Ext-Token', '') != os.environ['WV_EXT_TOKEN']:\n"
+            "            self.send_response(401); self.end_headers(); return\n"
+            "        b = json.dumps({'ok': True, 'id': 'mini'}).encode()\n"
+            "        self.send_response(200); self.send_header('Content-Type', 'application/json')\n"
+            "        self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)\n"
+            "HTTPServer(('127.0.0.1', int(os.environ['WV_EXT_PORT'])), H).serve_forever()\n";
+    }
+    // An extension whose entry exits immediately must fail enable() with startup_failed.
+    const fs::path badDir = root / "extensions" / "dies";
+    fs::create_directories(badDir);
+    std::ofstream(badDir / "manifest.json") << R"({"id":"dies","name":"Dies","version":"1","entry":"main.py"})";
+    std::ofstream(badDir / "main.py") << "import sys\nsys.exit(3)\n";
+
+    wv::ModuleManager mm;
+    std::string err;
+    CHECK(mm.init((root / "extensions").string(), (root / "logs").string(), err));
+
+    // enable -> health OK -> running with live pid
+    CHECK(mm.enable("mini", err));
+    CHECK(err.empty());
+    CHECK(mm.isRunning("mini"));
+    CHECK(mm.stateOf("mini") == "running");
+    const int port = mm.portOf("mini");
+    CHECK(port > 0);
+    CHECK(!mm.tokenOf("mini").empty());
+    const wv::json::Value st = mm.statusJson("mini");
+    const int pid = st.find("pid") ? static_cast<int>(st.find("pid")->num()) : 0;
+    CHECK(pid > 0);
+    CHECK(kill(static_cast<pid_t>(pid), 0) == 0);
+    // loopback HTTP reaches the sidecar with the host-injected token
+    {
+        wv::SimpleHttpResponse resp;
+        std::string herr;
+        CHECK(wv::loopbackHttpRequest(port, "GET", "/health", {{"X-WV-Ext-Token", mm.tokenOf("mini")}}, "", resp, herr, 1000));
+        CHECK(resp.status == 200);
+        CHECK(resp.body.find("\"mini\"") != std::string::npos);
+        // missing token -> sidecar 401
+        CHECK(wv::loopbackHttpRequest(port, "GET", "/health", {}, "", resp, herr, 1000));
+        CHECK(resp.status == 401);
+    }
+    // idempotent enable keeps the same pid
+    CHECK(mm.enable("mini", err));
+    CHECK(static_cast<int>(mm.statusJson("mini").find("pid")->num()) == pid);
+
+    // disable -> process group killed and reaped, proxy port gone, lastPid recorded
+    CHECK(mm.disable("mini", err));
+    CHECK(!mm.isRunning("mini"));
+    CHECK(mm.stateOf("mini") == "stopped");
+    CHECK(mm.portOf("mini") == 0);
+    CHECK(kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH);
+    const wv::json::Value st2 = mm.statusJson("mini");
+    CHECK(static_cast<int>(st2.find("lastPid")->num()) == pid);
+    CHECK(st2.find("lastSignal") && (st2.find("lastSignal")->text() == "SIGTERM" || st2.find("lastSignal")->text() == "SIGKILL"));
+
+    // disable when already stopped is a no-op success
+    CHECK(mm.disable("mini", err));
+
+    // enable again -> brand-new pid (plug-and-play respawn)
+    CHECK(mm.enable("mini", err));
+    const int pid2 = static_cast<int>(mm.statusJson("mini").find("pid")->num());
+    CHECK(pid2 > 0 && pid2 != pid);
+    CHECK(kill(static_cast<pid_t>(pid2), 0) == 0);
+
+    // crash detection: SIGKILL the sidecar behind the manager's back
+    CHECK(kill(static_cast<pid_t>(pid2), SIGKILL) == 0);
+    for (int i = 0; i < 60 && mm.stateOf("mini") == "running"; ++i) {
+        usleep(20000);
+        mm.poll();
+    }
+    CHECK(mm.stateOf("mini") == "crashed");
+    CHECK(!mm.isRunning("mini"));
+    CHECK(mm.statusJson("mini").find("lastExitCode") && static_cast<int>(mm.statusJson("mini").find("lastExitCode")->num()) != 0);
+
+    // re-enable after crash works
+    CHECK(mm.enable("mini", err));
+    CHECK(mm.isRunning("mini"));
+    const int pid3 = static_cast<int>(mm.statusJson("mini").find("pid")->num());
+    CHECK(pid3 > 0 && pid3 != pid2);
+
+    // shutdown kills everything it owns
+    mm.shutdown();
+    CHECK(mm.stateOf("mini") == "stopped");
+    CHECK(kill(static_cast<pid_t>(pid3), 0) != 0 && errno == ESRCH);
+
+    // startup failure: entry exits immediately -> startup_failed, no zombie left
+    CHECK(!mm.enable("dies", err));
+    CHECK(err == "startup_failed");
+    CHECK(mm.stateOf("dies") == "failed");
+    CHECK(mm.statusJson("dies").find("lastExitCode") && static_cast<int>(mm.statusJson("dies").find("lastExitCode")->num()) == 3);
+}
+
 
 int main()
 {

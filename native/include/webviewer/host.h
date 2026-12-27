@@ -7,6 +7,7 @@
 // intents; mutating / Creator-mode messages are rejected as read-only.
 
 #include "interactions.h"
+#include "module_manager.h"
 #include "player_world.h"
 #include "scene.h"
 
@@ -37,6 +38,10 @@ struct HostOptions {
     // one automatically when binding a non-loopback address without --token.
     std::string auth_token;
     bool generated_token{false};
+    // Optional extensions directory (Edge-extension-style sidecar modules).
+    // Empty = no extensions. Missing directory = zero extensions, not an error.
+    std::string extensions_dir;
+    std::string ext_log_dir; // empty = $XDG_RUNTIME_DIR/webviewer-ext or /tmp/webviewer-ext-<uid>
 };
 
 class Host {
@@ -56,6 +61,7 @@ public:
     const PlayerWorld& world() const { return world_; }
     const InteractionMap& interactions() const { return interactions_; }
     const std::string& authToken() const { return options_.auth_token; }
+    const ModuleManager& modules() const { return modules_; }
 
 private:
     struct WsClient {
@@ -83,6 +89,8 @@ private:
         std::vector<std::pair<std::string, std::string>> extra_headers;
     };
 
+    HttpResponse handleExtensionApi(const HttpRequest& req);
+    HttpResponse proxyExtension(const HttpRequest& req);
     void handleAcceptedConnection(int fd);
     bool readHttpRequest(int fd, HttpRequest& out);
     HttpResponse routeHttp(const HttpRequest& req);
@@ -123,6 +131,7 @@ private:
     };
 
     HostOptions options_;
+    ModuleManager modules_;
     SceneRuntime scene_;
     PlayerWorld world_;
     InteractionMap interactions_;

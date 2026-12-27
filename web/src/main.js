@@ -14,6 +14,7 @@ import { createWasmCore } from './wasmcore.js';
 import { PlayerInput } from './input.js';
 import { WorldRenderer } from './world/world.js';
 import { Hud } from './ui/hud.js';
+import { ExtensionsPanel } from './extensions.js';
 
 const hud = new Hud();
 const canvas = document.getElementById('view');
@@ -92,6 +93,28 @@ async function boot() {
   hud.setWallet(wallet);
   hud.setHostKind(standalone ? 'local' : 'host');
 
+  // ---- Edge-extension-style module manager (host mode only for sidecars) ----
+  const extensions = new ExtensionsPanel({
+    token: TOKEN,
+    standalone,
+    onToast: (m) => hud.toast(m),
+    onChange: (data) => hud.setExtCount(data),
+    onOpenChange: (open) => {
+      document.getElementById('btnExtensions')?.classList.toggle('active', open);
+      if (open) {
+        if (document.pointerLockElement) document.exitPointerLock();
+        input.setEnabled(false);
+        hud.setPromptVisible(false);
+        hud.setHint('');
+      } else {
+        refreshInputEnabled();
+        if (ready && started && !input.isTouch && !input.pointerLocked) input.requestPointerLock();
+      }
+    },
+  });
+  if (standalone) hud.setExtCount(null);
+  else extensions.prime();
+
   let world;
   try {
     world = new WorldRenderer(canvas, sceneDesc, { onToast: (m) => hud.toast(m) });
@@ -125,7 +148,7 @@ async function boot() {
   const payCancel = document.getElementById('payCancel');
 
   function uiBusy() {
-    return chatOpen || !!payTarget;
+    return chatOpen || !!payTarget || extensions.isOpen;
   }
 
   function refreshInputEnabled() {
@@ -190,6 +213,22 @@ async function boot() {
     if (e.key === 'Escape' && payTarget) {
       e.preventDefault();
       closePayModal();
+    } else if (e.key === 'Escape' && extensions.isOpen) {
+      e.preventDefault();
+      extensions.setOpen(false);
+    }
+  });
+  document.getElementById('btnExtensions').addEventListener('click', () => {
+    extensions.toggle();
+  });
+  // While the pointer is locked the HUD button is unreachable: G opens the panel.
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyG' || e.repeat || !started || chatOpen || payTarget) return;
+    const typing = e.target instanceof HTMLElement && ((e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') || e.target.tagName === 'TEXTAREA');
+    if (typing) return;
+    if (extensions.isOpen || input.pointerLocked || (ready && started)) {
+      e.preventDefault();
+      extensions.toggle();
     }
   });
   payAmount.addEventListener('input', () => {

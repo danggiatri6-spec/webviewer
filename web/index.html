@@ -33,6 +33,9 @@
       <span class="k">状态</span><span id="hudState" class="v">—</span>
       <span class="k">帧率</span><span id="hudFps" class="v">—</span>
     </div>
+    <button id="btnExtensions" class="hud-ext-btn" type="button" title="扩展管理（SL 模块）">
+      <span class="hud-ext-icon">🧩</span> 扩展 <span id="extCount" class="ext-count">—</span>
+    </button>
   </div>
 
   <!-- Crosshair (desktop) -->
@@ -63,6 +66,7 @@
         <li><kbd>X</kbd> 坐下 / 站起</li>
         <li><kbd>P</kbd> 付款</li>
         <li><kbd>Enter</kbd> 聊天</li>
+        <li><kbd>G</kbd> 扩展管理</li>
         <li><kbd>Esc</kbd> 释放鼠标</li>
       </ul>
     </div>
@@ -79,6 +83,18 @@
       <button id="btnJump" type="button">跳</button>
     </div>
   </div>
+
+  <!-- Edge-extension-style module manager -->
+  <aside id="extPanel" class="ext-panel hidden" aria-label="扩展管理">
+    <div class="ext-head">
+      <div>
+        <div class="ext-title">扩展 · SL 模块</div>
+        <div class="ext-subtitle">必需模块已锁定；其余模块即插即用，关闭开关即终止对应进程</div>
+      </div>
+      <button id="extClose" class="ext-close" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div id="extBody" class="ext-body"></div>
+  </aside>
 
   <!-- Pay modal (sandbox currency, no real money) -->
   <div id="payModal" class="modal hidden">

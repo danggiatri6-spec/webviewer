@@ -28,6 +28,7 @@ export class Hud {
     this.loadingText = this.$('loadingText');
     this.fatalEl = this.$('fatal');
     this.fatalText = this.$('fatalText');
+    this.extCount = this.$('extCount');
     this._toastTimer = null;
     this._lastToast = '';
     this._hint = '';
@@ -82,6 +83,18 @@ export class Hud {
       this.badgeHost.textContent = 'C++ Host';
       this.badgeHost.classList.remove('local');
     }
+  }
+
+  // Extension badge: "running/total" from GET /api/extensions; null in standalone mode.
+  setExtCount(data) {
+    if (!this.extCount) return;
+    if (!data || !Array.isArray(data.extensions)) {
+      this.extCount.textContent = '—';
+      return;
+    }
+    const total = data.extensions.length;
+    const running = data.extensions.filter((e) => e.state === 'running' || e.state === 'starting').length;
+    this.extCount.textContent = `${running}/${total}`;
   }
 
   setNet(kind) {

@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "id": "marketplace",
+  "name": "市场商品目录",
+  "version": "0.1.0",
+  "description": "只读商品挂牌与价格浏览（对应 SL Marketplace / economy 浏览面板，不含下单）。",
+  "slModules": ["llfloatermarketplace", "economy.browse"],
+  "permissions": ["marketplace.listings.read"],
+  "entry": "main.py",
+  "autostart": false
+}

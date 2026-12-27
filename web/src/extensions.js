@@ -1,0 +1,319 @@
+// Edge-extension-style module manager panel for InRealm WebViewer.
+//
+// Core modules are compiled into the host and shown as locked (always on).
+// Optional SL modules live in /extensions as manifest.json + entry process and
+// are controlled through the C++ host:
+//   GET  /api/extensions
+//   POST /api/extensions/<id>/enable   -> spawns the process group
+//   POST /api/extensions/<id>/disable  -> terminates the process group
+// Toggling a switch off really kills the sidecar; the UI shows the killed PID.
+// In standalone mode (no C++ host) the panel explains that extensions need the host.
+
+const FALLBACK_CORE = [
+  { id: 'core.scene', name: '场景包运行时', description: '解析 .inrealm 场景包、高度场、可见性/脚印策略' },
+  { id: 'core.world', name: '玩家世界', description: '行走、奔跑、跳跃、飞行、坐下/站起、碰撞' },
+  { id: 'core.render', name: '渲染器', description: 'three.js 天空、地形、水面、GLB 模型与点选' },
+  { id: 'core.input', name: '输入与相机', description: '键盘/指针锁/触屏摇杆、第一人称相机' },
+  { id: 'core.net', name: 'Host 协议', description: 'HTTP + WebSocket webviewer-player/1' },
+  { id: 'core.ui', name: 'HUD 与基础交互', description: '聊天、触碰、坐下、付款的界面外壳' },
+  { id: 'core.wallet', name: '沙盒钱包', description: 'L$ 余额、付款上限校验与回执（本地模拟）' },
+];
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+export class ExtensionsPanel {
+  constructor({ token = '', standalone = false, onToast = () => {}, onChange = () => {}, onOpenChange = null } = {}) {
+    this.token = token;
+    this.standalone = standalone;
+    this.onToast = onToast;
+    this.onChange = onChange;
+    this.onOpenChange = onOpenChange;
+    this.open = false;
+    this.data = null;
+    this.busy = new Set(); // extension ids with an in-flight enable/disable
+    this.generation = 0;
+    this.pollTimer = null;
+
+    this.panel = document.getElementById('extPanel');
+    this.body = document.getElementById('extBody');
+    this.closeBtn = document.getElementById('extClose');
+    this.closeBtn?.addEventListener('click', () => this.setOpen(false));
+  }
+
+  get isOpen() {
+    return this.open;
+  }
+
+  _headers(extra = {}) {
+    return { ...(this.token ? { 'X-WebViewer-Token': this.token } : {}), ...extra };
+  }
+
+  async _fetchJson(url, opts = {}) {
+    const resp = await fetch(url, { cache: 'no-store', ...opts, headers: this._headers(opts.headers || {}) });
+    let body = null;
+    try { body = await resp.json(); } catch (_) { /* ignore */ }
+    if (!resp.ok) {
+      const err = new Error((body && (body.message || body.error)) || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      err.body = body;
+      throw err;
+    }
+    return body;
+  }
+
+  // Fetch inventory silently to refresh the HUD badge.
+  async prime() {
+    if (this.standalone) {
+      this.onChange(null);
+      return;
+    }
+    try {
+      this.data = await this._fetchJson('/api/extensions');
+      this.onChange(this.data);
+    } catch (_) { /* host may still be booting */ }
+  }
+
+  setOpen(want) {
+    if (this.open === want) return this.open;
+    this.open = want;
+    this.panel?.classList.toggle('hidden', !want);
+    if (want) {
+      this.refresh();
+      this.pollTimer = setInterval(() => {
+        if (this.open && !this.busy.size && document.visibilityState === 'visible') this.refresh(true);
+      }, 2500);
+    } else {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.onOpenChange?.(want);
+    return this.open;
+  }
+
+  toggle(force) {
+    const want = typeof force === 'boolean' ? force : !this.open;
+    return this.setOpen(want);
+  }
+
+  async refresh(silent = false) {
+    if (this.standalone) {
+      this._renderStandalone();
+      return;
+    }
+    if (!silent) this._renderLoading();
+    try {
+      this.data = await this._fetchJson('/api/extensions');
+      this.onChange(this.data);
+      this._render();
+    } catch (err) {
+      if (!silent) this._renderError(err.message || String(err));
+    }
+  }
+
+  async _act(id, action) {
+    if (this.busy.has(id)) return;
+    this.busy.add(id);
+    this._render();
+    try {
+      const res = await this._fetchJson(`/api/extensions/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
+      const ext = res.extension || {};
+      if (action === 'enable') {
+        this.onToast(`扩展「${ext.name || id}」已启用 · PID ${ext.pid ?? '?'}`, 3200);
+      } else if (action === 'disable') {
+        this.onToast(`扩展「${ext.name || id}」已关闭，进程 PID ${ext.lastPid || '?'} 已终止（${ext.lastSignal || 'SIGTERM'}）`, 3600);
+      } else {
+        this.onToast(`扩展「${ext.name || id}」已重启 · PID ${ext.pid ?? '?'}`, 3200);
+      }
+    } catch (err) {
+      this.onToast(`操作失败：${err.message || err}`, 4200);
+    } finally {
+      this.busy.delete(id);
+      await this.refresh(true);
+    }
+  }
+
+  // ---- rendering ----
+  _clear() {
+    if (this.body) this.body.textContent = '';
+  }
+
+  _renderLoading() {
+    if (!this.data) {
+      this._clear();
+      this.body?.appendChild(el('div', 'ext-placeholder', '正在读取扩展清单…'));
+    }
+  }
+
+  _renderError(message) {
+    this._clear();
+    this.body?.appendChild(el('div', 'ext-placeholder bad', `无法读取扩展列表：${message}`));
+  }
+
+  _renderStandalone() {
+    this._clear();
+    this.body.appendChild(el('div', 'ext-notice',
+      '独立 Web 模式（无 C++ Host）：核心必需模块运行在浏览器内（WASM 共享核心）；扩展是宿主管理的独立进程，需要 C++ Host 模式才能启用。'));
+    this.body.appendChild(el('div', 'ext-section-title', `核心模块 · ${FALLBACK_CORE.length} 个 · 必需`));
+    const coreList = el('div', 'ext-core-list');
+    for (const c of FALLBACK_CORE) coreList.appendChild(this._coreRow(c));
+    this.body.appendChild(coreList);
+  }
+
+  _coreRow(c) {
+    const row = el('div', 'ext-core-row');
+    row.dataset.coreId = c.id;
+    row.appendChild(el('span', 'ext-dot ok'));
+    const text = el('div', 'ext-core-text');
+    text.appendChild(el('div', 'ext-core-name', c.name));
+    text.appendChild(el('div', 'ext-core-desc', c.description || ''));
+    row.appendChild(text);
+    row.appendChild(el('span', 'ext-lock', '🔒 必需'));
+    return row;
+  }
+
+  _statusInfo(ext) {
+    switch (ext.state) {
+      case 'running':
+        return { cls: 'ok', label: '运行中', detail: `PID ${ext.pid} · 127.0.0.1:${ext.port}`, enabled: true, toggleable: true };
+      case 'starting':
+        return { cls: 'busy', label: '启动中…', detail: `PID ${ext.pid}`, enabled: true, toggleable: true };
+      case 'crashed':
+        return { cls: 'bad', label: `已崩溃（退出码 ${ext.lastExitCode ?? '?'}）`, detail: `原 PID ${ext.lastPid || '?'} 已回收`, enabled: false, toggleable: true };
+      case 'failed':
+        return { cls: 'bad', label: '启动失败', detail: `已终止 · 原 PID ${ext.lastPid || '?'}`, enabled: false, toggleable: true };
+      case 'stopped':
+        return {
+          cls: 'off',
+          label: ext.lastPid ? '已关闭' : '未启用',
+          detail: ext.lastPid ? `原 PID ${ext.lastPid} 已终止（${ext.lastSignal || 'SIGTERM'} · 退出码 ${ext.lastExitCode ?? '-'}）` : '开关打开时拉起独立进程',
+          enabled: false,
+          toggleable: true,
+        };
+      default:
+        return { cls: 'off', label: ext.state, detail: '', enabled: false, toggleable: false };
+    }
+  }
+
+  _extCard(ext) {
+    const card = el('div', 'ext-card');
+    card.dataset.extId = ext.id;
+    card.dataset.state = ext.state;
+    if (!ext.valid) card.classList.add('invalid');
+
+    const head = el('div', 'ext-card-head');
+    const avatar = el('div', 'ext-avatar', (ext.name || ext.id || '?').trim().slice(0, 1));
+    head.appendChild(avatar);
+    const title = el('div', 'ext-title-wrap');
+    const titleLine = el('div', 'ext-title-line');
+    titleLine.appendChild(el('span', 'ext-name', ext.name || ext.id));
+    if (ext.version) titleLine.appendChild(el('span', 'ext-version', `v${ext.version}`));
+    title.appendChild(titleLine);
+    title.appendChild(el('div', 'ext-desc', ext.description || '（无描述）'));
+    head.appendChild(title);
+
+    const info = this._statusInfo(ext);
+    const busy = this.busy.has(ext.id);
+    if (info.toggleable) {
+      const sw = el('label', 'switch');
+      sw.title = info.enabled ? '关闭并终止进程' : '启用并拉起进程';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = info.enabled;
+      input.disabled = busy;
+      input.dataset.role = 'toggle';
+      input.addEventListener('change', () => {
+        this._act(ext.id, input.checked ? 'enable' : 'disable');
+      });
+      sw.appendChild(input);
+      sw.appendChild(el('span', 'slider'));
+      head.appendChild(sw);
+    }
+    card.appendChild(head);
+
+    const chips = el('div', 'ext-chips');
+    const stateLine = el('div', 'ext-state-line');
+    stateLine.appendChild(el('span', `ext-dot ${info.cls}`));
+    const state = el('span', 'ext-state', busy ? (info.enabled ? '正在终止进程…' : '正在启动进程…') : info.label);
+    stateLine.appendChild(state);
+    stateLine.appendChild(el('span', 'ext-state-detail', info.detail || ''));
+    card.appendChild(stateLine);
+    chips.appendChild(stateLine);
+
+    for (const m of ext.slModules || []) chips.appendChild(el('span', 'ext-chip sl', m));
+    for (const p of ext.permissions || []) chips.appendChild(el('span', 'ext-chip perm', p));
+    if (ext.autostart) chips.appendChild(el('span', 'ext-chip auto', '随宿主自启'));
+    card.appendChild(chips);
+
+    const detail = el('div', 'ext-detail');
+    if (ext.state === 'running' && !busy) {
+      detail.textContent = '正在读取扩展摘要…';
+      this._loadSummary(ext.id, detail, this.generation);
+    } else if (ext.lastError) {
+      detail.classList.add('bad');
+      detail.textContent = ext.lastError;
+    }
+    if (detail.textContent) card.appendChild(detail);
+    return card;
+  }
+
+  async _loadSummary(id, node, generation) {
+    try {
+      const resp = await fetch(`/ext/${encodeURIComponent(id)}/health`, { cache: 'no-store', headers: this._headers() });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const health = await resp.json();
+      if (generation !== this.generation || !node.isConnected) return;
+      node.textContent = health.summary ? `接口已连通：${health.summary}` : '接口已连通';
+      node.classList.add('ok');
+    } catch (err) {
+      if (generation !== this.generation || !node.isConnected) return;
+      node.textContent = `摘要读取失败：${err.message || err}`;
+      node.classList.add('bad');
+    }
+  }
+
+  _render() {
+    if (!this.body) return;
+    const data = this.data;
+    if (!data) return;
+    this.generation += 1;
+    const gen = this.generation;
+    this._clear();
+
+    const core = data.core || [];
+    const exts = data.extensions || [];
+
+    this.body.appendChild(el('div', 'ext-section-title', `核心模块 · ${core.length} 个 · 必需（锁定，不可关闭）`));
+    const coreList = el('div', 'ext-core-list');
+    for (const c of core) coreList.appendChild(this._coreRow(c));
+    this.body.appendChild(coreList);
+
+    const running = exts.filter((e) => e.state === 'running').length;
+    this.body.appendChild(el('div', 'ext-section-title',
+      `可选扩展 · ${exts.length} 个已安装 · ${running} 个运行中（关闭开关 = 终止进程组）`));
+
+    if (!exts.length) {
+      this.body.appendChild(el('div', 'ext-placeholder',
+        '未安装扩展。在仓库 extensions/ 目录放置带 manifest.json 的文件夹后重启宿主即可加载。'));
+      return;
+    }
+    for (const ext of exts) {
+      if (!ext.valid) {
+        const card = this._extCard({ ...ext, state: 'invalid' });
+        card.querySelector('.ext-state').textContent = '清单无效';
+        card.querySelector('.ext-state-detail').textContent = '';
+        const d = card.querySelector('.ext-detail');
+        if (d) { d.textContent = ext.lastError || 'manifest.json 校验失败'; d.classList.add('bad'); }
+        this.body.appendChild(card);
+        continue;
+      }
+      this.body.appendChild(this._extCard(ext));
+    }
+    // running state may have changed while waiting for summaries; keep gen consistent
+    void gen;
+  }
+}
